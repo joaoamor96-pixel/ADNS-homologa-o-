@@ -5,6 +5,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  limit,
   onSnapshot,
   orderBy,
   query,
@@ -15,6 +16,7 @@ import {
   updateDoc,
   writeBatch,
   type Unsubscribe,
+  type WriteBatch,
 } from 'firebase/firestore';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
@@ -25,6 +27,9 @@ import {
 import type {
   AdminRole,
   AdminUser,
+  AuditAction,
+  AuditLogEntry,
+  AuditTargetType,
   AuthenticatedAdminProfile,
   ChurchSettings,
   FamilyRecord,
@@ -62,6 +67,46 @@ function buildFamilySurnameLabel(fullName: string): string {
   const parts = fullName.trim().split(/\s+/);
   const last = parts[parts.length - 1] || fullName.trim();
   return `Família ${last}`;
+}
+
+function buildAuditDocPayload(
+  input: {
+    action: AuditAction;
+    targetType: AuditTargetType;
+    targetId: string;
+    targetLabel: string;
+    summary: string;
+  },
+  admin: AuthenticatedAdminProfile,
+) {
+  const safeLabel = input.targetLabel.trim().slice(0, 160) || 'Registro ADNS';
+  const safeSummary = input.summary.trim().slice(0, 500) || 'Operação registrada.';
+  return {
+    action: input.action,
+    targetType: input.targetType,
+    targetId: input.targetId.trim().slice(0, 128),
+    targetLabel: safeLabel.length >= 2 ? safeLabel : 'ADNS',
+    summary: safeSummary.length >= 3 ? safeSummary : 'Operação',
+    actorUid: admin.uid,
+    actorEmail: admin.email,
+    actorRole: admin.role,
+    createdAt: serverTimestamp(),
+  };
+}
+
+function addAuditLogToBatch(
+  batch: WriteBatch,
+  input: {
+    action: AuditAction;
+    targetType: AuditTargetType;
+    targetId: string;
+    targetLabel: string;
+    summary: string;
+  },
+  admin: AuthenticatedAdminProfile,
+): void {
+  const auditId = makeShortId('aud');
+  batch.set(doc(db, 'auditLogs', auditId), buildAuditDocPayload(input, admin));
 }
 
 export async function checkAdminAuthorization(
@@ -478,6 +523,56 @@ export function subscribeMemberHistory(
   );
 }
 
+export function subscribeAuditLogs(
+  onData: (items: AuditLogEntry[]) => void,
+): Unsubscribe {
+  const path = 'auditLogs';
+  const q = query(
+    collection(db, path),
+    orderBy('createdAt', 'desc'),
+    limit(80),
+  );
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      onData(
+        snapshot.docs.map((snap) => {
+          const d = snap.data();
+          const rawAction = String(d.action ?? 'EDICAO');
+          const action: AuditAction =
+            rawAction === 'APROVACAO' ||
+            rawAction === 'REJEICAO' ||
+            rawAction === 'EXCLUSAO_CADASTRO' ||
+            rawAction === 'EXCLUSAO_MEMBRO' ||
+            rawAction === 'EXCLUSAO_FAMILIA'
+              ? rawAction
+              : 'EDICAO';
+          const rawTarget = String(d.targetType ?? 'MEMBER');
+          const targetType: AuditTargetType =
+            rawTarget === 'SUBMISSION' || rawTarget === 'FAMILY'
+              ? rawTarget
+              : 'MEMBER';
+          return {
+            id: snap.id,
+            action,
+            targetType,
+            targetId: String(d.targetId ?? ''),
+            targetLabel: String(d.targetLabel ?? ''),
+            summary: String(d.summary ?? ''),
+            actorUid: String(d.actorUid ?? ''),
+            actorEmail: String(d.actorEmail ?? ''),
+            actorRole: d.actorRole === 'ADMIN_GERAL' ? 'ADMIN_GERAL' : 'SECRETARIO',
+            createdAt: toIsoString(d.createdAt),
+          };
+        }),
+      );
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    },
+  );
+}
+
 export async function approveSubmission(
   submission: RegistrationSubmission,
   admin: AuthenticatedAdminProfile,
@@ -568,13 +663,25 @@ export async function approveSubmission(
 
   const logId = makeShortId('log');
   const totalCount = 1 + (submission.spouse ? 1 : 0) + submission.children.length;
+  const approvalSummary = `Cadastro aprovado para ${familyName} (${totalCount} ${totalCount === 1 ? 'integrante' : 'integrantes'}).`;
   batch.set(doc(db, 'submissions', submission.id, 'history', logId), {
     action: 'APROVACAO',
-    summary: `Cadastro aprovado para ${familyName} (${totalCount} ${totalCount === 1 ? 'integrante' : 'integrantes'}).`,
+    summary: approvalSummary.slice(0, 400),
     actorUid: admin.uid,
     actorEmail: admin.email,
     createdAt: serverTimestamp(),
   });
+  addAuditLogToBatch(
+    batch,
+    {
+      action: 'APROVACAO',
+      targetType: 'SUBMISSION',
+      targetId: submission.id,
+      targetLabel: `${submission.primary.fullName} (${submission.protocolId})`,
+      summary: approvalSummary,
+    },
+    admin,
+  );
 
   try {
     await batch.commit();
@@ -601,15 +708,27 @@ export async function rejectSubmission(
   });
 
   const logId = makeShortId('log');
+  const rejectSummary = cleanReason
+    ? `Solicitação rejeitada: ${cleanReason}`
+    : 'Solicitação marcada como rejeitada pela Secretaria.';
   batch.set(doc(db, 'submissions', submission.id, 'history', logId), {
     action: 'REJEICAO',
-    summary: cleanReason
-      ? `Solicitação rejeitada: ${cleanReason}`.slice(0, 400)
-      : 'Solicitação marcada como rejeitada pela Secretaria.',
+    summary: rejectSummary.slice(0, 400),
     actorUid: admin.uid,
     actorEmail: admin.email,
     createdAt: serverTimestamp(),
   });
+  addAuditLogToBatch(
+    batch,
+    {
+      action: 'REJEICAO',
+      targetType: 'SUBMISSION',
+      targetId: submission.id,
+      targetLabel: `${submission.primary.fullName} (${submission.protocolId})`,
+      summary: rejectSummary,
+    },
+    admin,
+  );
 
   try {
     await batch.commit();
@@ -663,13 +782,25 @@ export async function updatePendingSubmission(
   });
 
   const logId = makeShortId('log');
+  const editSubSummary = `Dados da solicitação de ${updates.primary.fullName.trim()} revisados pela Secretaria.`;
   batch.set(doc(db, 'submissions', submission.id, 'history', logId), {
     action: 'EDICAO',
-    summary: `Dados da solicitação de ${updates.primary.fullName.trim()} revisados pela Secretaria.`.slice(0, 400),
+    summary: editSubSummary.slice(0, 400),
     actorUid: admin.uid,
     actorEmail: admin.email,
     createdAt: serverTimestamp(),
   });
+  addAuditLogToBatch(
+    batch,
+    {
+      action: 'EDICAO',
+      targetType: 'SUBMISSION',
+      targetId: submission.id,
+      targetLabel: `${updates.primary.fullName.trim()} (${submission.protocolId})`,
+      summary: editSubSummary,
+    },
+    admin,
+  );
 
   try {
     await batch.commit();
@@ -707,6 +838,8 @@ export async function updateMemberRecord(
   const familyRef = member.familyId ? doc(db, 'families', member.familyId) : null;
   const logId = makeShortId('log');
   const logRef = doc(db, 'members', member.id, 'history', logId);
+  const auditRef = doc(db, 'auditLogs', makeShortId('aud'));
+  const editSummary = `Ficha de ${updates.fullName.trim()} atualizada pela Secretaria.`;
 
   try {
     await runTransaction(db, async (tx) => {
@@ -743,14 +876,198 @@ export async function updateMemberRecord(
 
       tx.set(logRef, {
         action: 'EDICAO',
-        summary: `Ficha de ${updates.fullName.trim()} atualizada pela Secretaria.`.slice(0, 400),
+        summary: editSummary.slice(0, 400),
         actorUid: admin.uid,
         actorEmail: admin.email,
         createdAt: serverTimestamp(),
       });
+
+      tx.set(
+        auditRef,
+        buildAuditDocPayload(
+          {
+            action: 'EDICAO',
+            targetType: 'MEMBER',
+            targetId: member.id,
+            targetLabel: updates.fullName.trim(),
+            summary: editSummary,
+          },
+          admin,
+        ),
+      );
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `members/${member.id}`);
+  }
+}
+
+export async function deletePendingSubmission(
+  submission: RegistrationSubmission,
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  if (admin.role !== 'ADMIN_GERAL') {
+    throw new Error('Apenas o Administrador Geral pode excluir cadastros.');
+  }
+  if (submission.status !== 'PENDENTE') {
+    throw new Error('Somente cadastros pendentes podem ser excluídos nesta tela.');
+  }
+
+  const batch = writeBatch(db);
+  const totalPeople =
+    1 + (submission.spouse ? 1 : 0) + submission.children.length;
+
+  batch.delete(doc(db, 'submissions', submission.id));
+  addAuditLogToBatch(
+    batch,
+    {
+      action: 'EXCLUSAO_CADASTRO',
+      targetType: 'SUBMISSION',
+      targetId: submission.id,
+      targetLabel: `${submission.primary.fullName} (${submission.protocolId})`,
+      summary: `Cadastro pendente de ${submission.primary.fullName} (${totalPeople} ${totalPeople === 1 ? 'integrante' : 'integrantes'}) excluído antes da aprovação.`,
+    },
+    admin,
+  );
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `submissions/${submission.id}`);
+  }
+}
+
+export async function deleteIndividualMember(
+  member: MemberRecord,
+  allFamilyMembers: MemberRecord[],
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  if (admin.role !== 'ADMIN_GERAL') {
+    throw new Error('Apenas o Administrador Geral pode excluir membros.');
+  }
+
+  const remaining = allFamilyMembers.filter((m) => m.id !== member.id);
+  const memberRef = doc(db, 'members', member.id);
+  const familyRef = member.familyId ? doc(db, 'families', member.familyId) : null;
+  const auditRef = doc(db, 'auditLogs', makeShortId('aud'));
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const familySnap = familyRef ? await tx.get(familyRef) : null;
+
+      tx.delete(memberRef);
+
+      let summaryText = `Membro individual ${member.fullName} (${member.familyName}) excluído.`;
+
+      if (familySnap && familySnap.exists() && familyRef) {
+        if (remaining.length === 0) {
+          tx.delete(familyRef);
+          summaryText = `Membro ${member.fullName} excluído; como era o único integrante restante, a família ${member.familyName} também foi removida.`;
+        } else {
+          const isPrimary = familySnap.data().primaryMemberId === member.id;
+          if (isPrimary) {
+            const nextPrimary =
+              remaining.find((m) => m.role === 'CONJUGE') || remaining[0];
+            const remainingChildren = remaining.filter(
+              (m) => m.id !== nextPrimary.id && m.role === 'FILHO',
+            ).length;
+
+            if (nextPrimary.role !== 'TITULAR') {
+              tx.update(doc(db, 'members', nextPrimary.id), {
+                role: 'TITULAR',
+                updatedAt: serverTimestamp(),
+              });
+            }
+
+            tx.update(familyRef, {
+              primaryMemberId: nextPrimary.id,
+              spouseName: '',
+              marriageDate: '',
+              childrenCount: remainingChildren,
+              updatedAt: serverTimestamp(),
+            });
+
+            summaryText = `Titular ${member.fullName} excluído individualmente de ${member.familyName}. ${nextPrimary.fullName} assumiu como titular e ${remaining.length} ${remaining.length === 1 ? 'integrante foi preservado' : 'integrantes foram preservados'}.`;
+          } else if (member.role === 'CONJUGE') {
+            const remainingChildren = remaining.filter(
+              (m) => m.role === 'FILHO',
+            ).length;
+            tx.update(familyRef, {
+              spouseName: '',
+              marriageDate: '',
+              childrenCount: remainingChildren,
+              updatedAt: serverTimestamp(),
+            });
+            summaryText = `Cônjuge ${member.fullName} excluído individualmente de ${member.familyName}; demais integrantes preservados e vínculo conjugal encerrado.`;
+          } else {
+            const remainingChildren = remaining.filter(
+              (m) => m.role === 'FILHO',
+            ).length;
+            tx.update(familyRef, {
+              childrenCount: remainingChildren,
+              updatedAt: serverTimestamp(),
+            });
+            summaryText = `Membro ${member.fullName} excluído individualmente de ${member.familyName}; ${remaining.length} ${remaining.length === 1 ? 'integrante preservado' : 'integrantes preservados'}.`;
+          }
+        }
+      }
+
+      tx.set(
+        auditRef,
+        buildAuditDocPayload(
+          {
+            action: 'EXCLUSAO_MEMBRO',
+            targetType: 'MEMBER',
+            targetId: member.id,
+            targetLabel: member.fullName,
+            summary: summaryText,
+          },
+          admin,
+        ),
+      );
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `members/${member.id}`);
+  }
+}
+
+export async function deleteFamilyWithMembers(
+  family: FamilyRecord,
+  familyMembers: MemberRecord[],
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  if (admin.role !== 'ADMIN_GERAL') {
+    throw new Error('Apenas o Administrador Geral pode excluir famílias.');
+  }
+
+  const batch = writeBatch(db);
+  batch.delete(doc(db, 'families', family.id));
+
+  for (const m of familyMembers) {
+    batch.delete(doc(db, 'members', m.id));
+  }
+
+  const namesList = familyMembers.map((m) => m.fullName).join(', ');
+  const summaryText =
+    familyMembers.length > 0
+      ? `Família ${family.familyName} excluída junto com ${familyMembers.length} ${familyMembers.length === 1 ? 'membro' : 'membros'}: ${namesList}.`
+      : `Família ${family.familyName} excluída.`;
+
+  addAuditLogToBatch(
+    batch,
+    {
+      action: 'EXCLUSAO_FAMILIA',
+      targetType: 'FAMILY',
+      targetId: family.id,
+      targetLabel: family.familyName,
+      summary: summaryText,
+    },
+    admin,
+  );
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, `families/${family.id}`);
   }
 }
 

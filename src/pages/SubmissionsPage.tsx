@@ -29,6 +29,7 @@ import {
 
 interface SubmissionsPageProps {
   submissions: RegistrationSubmission[];
+  canDelete: boolean;
   onApprove: (submission: RegistrationSubmission) => Promise<void>;
   onReject: (submission: RegistrationSubmission, reason: string) => Promise<void>;
   onUpdatePending: (
@@ -40,6 +41,7 @@ interface SubmissionsPageProps {
       children: SubmissionPersonInput[];
     },
   ) => Promise<void>;
+  onDeletePending: (submission: RegistrationSubmission) => Promise<void>;
 }
 
 type FilterStatus = 'TODOS' | RegistrationStatus;
@@ -53,15 +55,18 @@ const MARITAL_OPTIONS: MaritalStatus[] = [
 
 export function SubmissionsPage({
   submissions,
+  canDelete,
   onApprove,
   onReject,
   onUpdatePending,
+  onDeletePending,
 }: SubmissionsPageProps) {
   const [statusFilter, setStatusFilter] = useState<FilterStatus>('PENDENTE');
   const [searchTerm, setSearchTerm] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [rejectReason, setRejectReason] = useState('');
   const [showRejectInput, setShowRejectInput] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
 
@@ -128,6 +133,7 @@ export function SubmissionsPage({
   const openModal = (sub: RegistrationSubmission) => {
     setSelectedId(sub.id);
     setShowRejectInput(false);
+    setShowDeleteConfirm(false);
     setRejectReason('');
     setIsEditing(false);
     setModalError(null);
@@ -147,6 +153,7 @@ export function SubmissionsPage({
     );
     setEditChildren(sub.children.map((c) => ({ ...c })));
     setShowRejectInput(false);
+    setShowDeleteConfirm(false);
     setModalError(null);
     setIsEditing(true);
   };
@@ -237,6 +244,25 @@ export function SubmissionsPage({
       setSelectedId(null);
     } catch {
       setModalError('Erro ao aprovar o cadastro no Firestore.');
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleConfirmDeletePending = async () => {
+    if (!selectedSubmission || busyAction) return;
+    setBusyAction('delete');
+    setModalError(null);
+    try {
+      await onDeletePending(selectedSubmission);
+      setShowDeleteConfirm(false);
+      setSelectedId(null);
+    } catch (err) {
+      setModalError(
+        err instanceof Error
+          ? err.message
+          : 'Erro ao excluir a solicitação pendente.',
+      );
     } finally {
       setBusyAction(null);
     }
@@ -849,6 +875,69 @@ export function SubmissionsPage({
                     </div>
                   )}
 
+                  {/* Caixa de confirmação de exclusão de cadastro pendente */}
+                  {showDeleteConfirm &&
+                    canDelete &&
+                    selectedSubmission.status === 'PENDENTE' && (
+                      <div className="p-4 rounded-lg bg-[#B91C1C]/10 border border-[#B91C1C]/50 space-y-3">
+                        <p className="text-xs font-bold text-[#F87171]">
+                          Confirmar exclusão de cadastro pendente
+                        </p>
+                        <div className="text-xs text-zinc-200 space-y-1.5 leading-relaxed">
+                          <p>
+                            O que será afetado ao confirmar:
+                          </p>
+                          <ul className="list-disc pl-5 space-y-1 text-zinc-300">
+                            <li>
+                              Exclusão permanente da solicitação{' '}
+                              <span className="font-tabular text-white">
+                                {selectedSubmission.protocolId}
+                              </span>{' '}
+                              em nome de{' '}
+                              <strong className="text-white">
+                                {selectedSubmission.primary.fullName}
+                              </strong>
+                              {selectedSubmission.spouse
+                                ? ` (incluindo cônjuge ${selectedSubmission.spouse.fullName})`
+                                : ''}
+                              {selectedSubmission.children.length > 0
+                                ? ` e ${selectedSubmission.children.length} ${selectedSubmission.children.length === 1 ? 'filho(a)' : 'filhos'}`
+                                : ''}
+                              .
+                            </li>
+                            <li>
+                              Nenhum membro oficial nem família foi criado a partir desta
+                              solicitação.
+                            </li>
+                            <li>
+                              A exclusão será registrada de forma permanente no histórico de
+                              auditoria.
+                            </li>
+                          </ul>
+                        </div>
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowDeleteConfirm(false)}
+                            className="min-h-[40px] px-3 text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer"
+                          >
+                            Cancelar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction !== null}
+                            onClick={() => void handleConfirmDeletePending()}
+                            className="inline-flex items-center gap-1.5 min-h-[40px] px-4 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {busyAction === 'delete'
+                              ? 'Excluindo...'
+                              : 'Confirmar exclusão'}
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                   {/* Histórico da Solicitação */}
                   {history.length > 0 && (
                     <div className="space-y-2.5 pt-2 border-t border-white/10">
@@ -876,9 +965,9 @@ export function SubmissionsPage({
             </div>
 
             {selectedSubmission.status === 'PENDENTE' && (
-              <div className="px-5 sm:px-6 py-4 bg-[#0A0A0D] border-t border-white/10 flex flex-wrap items-center justify-end gap-3">
+              <div className="px-5 sm:px-6 py-4 bg-[#0A0A0D] border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
                 {isEditing ? (
-                  <>
+                  <div className="w-full flex items-center justify-end gap-3">
                     <button
                       type="button"
                       onClick={() => setIsEditing(false)}
@@ -895,28 +984,53 @@ export function SubmissionsPage({
                       <Save className="w-4 h-4" />
                       {busyAction === 'edit' ? 'Salvando...' : 'Salvar alterações'}
                     </button>
-                  </>
+                  </div>
                 ) : (
                   <>
-                    <button
-                      type="button"
-                      onClick={() => setShowRejectInput((prev) => !prev)}
-                      className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-lg border border-[#B91C1C]/60 text-[#F87171] hover:bg-[#B91C1C]/15 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
-                    >
-                      <XCircle className="w-4 h-4" />
-                      Rejeitar
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busyAction !== null}
-                      onClick={() => void handleConfirmApprove(selectedSubmission)}
-                      className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
-                    >
-                      <CheckCircle2 className="w-4 h-4" />
-                      {busyAction === selectedSubmission.id
-                        ? 'Aprovando...'
-                        : 'Aprovar cadastro'}
-                    </button>
+                    <div>
+                      {canDelete ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowRejectInput(false);
+                            setShowDeleteConfirm((prev) => !prev);
+                          }}
+                          className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-lg border border-[#B91C1C]/60 text-[#F87171] hover:bg-[#B91C1C]/15 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          Excluir cadastro
+                        </button>
+                      ) : (
+                        <span className="text-xs text-zinc-500">
+                          Exclusões restritas ao Administrador Geral
+                        </span>
+                      )}
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-end gap-3">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowDeleteConfirm(false);
+                          setShowRejectInput((prev) => !prev);
+                        }}
+                        className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-lg border border-[#B91C1C]/60 text-[#F87171] hover:bg-[#B91C1C]/15 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                      >
+                        <XCircle className="w-4 h-4" />
+                        Rejeitar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleConfirmApprove(selectedSubmission)}
+                        className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-4 h-4" />
+                        {busyAction === selectedSubmission.id
+                          ? 'Aprovando...'
+                          : 'Aprovar cadastro'}
+                      </button>
+                    </div>
                   </>
                 )}
               </div>

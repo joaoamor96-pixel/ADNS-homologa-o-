@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   Check,
+  Clock,
   Copy,
   Database,
   ExternalLink,
@@ -12,14 +13,18 @@ import { BOOTSTRAPPED_ADMIN_EMAIL, FIREBASE_PROJECT_INFO } from '../firebase';
 import type {
   AdminRole,
   AdminUser,
+  AuditAction,
+  AuditLogEntry,
   AuthenticatedAdminProfile,
   ChurchSettings,
 } from '../types/adns';
+import { formatDateTimeBr } from '../utils/dateUtils';
 
 interface SettingsPageProps {
   settings: ChurchSettings;
   currentAdmin: AuthenticatedAdminProfile;
   admins: AdminUser[];
+  auditLogs: AuditLogEntry[];
   onSaveSettings: (next: ChurchSettings) => Promise<void>;
   onOpenPublicForm: () => void;
   onAddAdmin: (payload: {
@@ -36,6 +41,7 @@ export function SettingsPage({
   settings,
   currentAdmin,
   admins,
+  auditLogs,
   onSaveSettings,
   onOpenPublicForm,
   onAddAdmin,
@@ -405,6 +411,75 @@ export function SettingsPage({
           )}
         </section>
       </div>
+
+      {/* Histórico de Auditoria */}
+      <section className="bg-[#141419] border border-white/10 rounded-xl p-5 sm:p-6 space-y-4">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <Clock className="w-5 h-5 text-[#D4AF37] shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <h2 className="text-base font-bold text-white">
+                Histórico de Auditoria
+              </h2>
+              <p className="text-xs text-zinc-400">
+                Registro imutável de aprovações, rejeições, edições e exclusões realizadas na
+                Secretaria.
+              </p>
+            </div>
+          </div>
+          <span className="text-xs font-tabular text-zinc-400 shrink-0">
+            {auditLogs.length} registros
+          </span>
+        </div>
+
+        {auditLogs.length === 0 ? (
+          <p className="text-xs text-zinc-400">
+            Nenhuma operação auditada registrada até o momento.
+          </p>
+        ) : (
+          <ul className="divide-y divide-white/10 border border-white/10 rounded-lg overflow-hidden">
+            {auditLogs.slice(0, 30).map((entry) => {
+              const actionLabels: Record<AuditAction, { label: string; tone: string }> = {
+                APROVACAO: { label: 'Aprovação', tone: 'text-emerald-400' },
+                REJEICAO: { label: 'Rejeição', tone: 'text-[#F87171]' },
+                EDICAO: { label: 'Edição', tone: 'text-[#D4AF37]' },
+                EXCLUSAO_CADASTRO: {
+                  label: 'Exclusão de cadastro',
+                  tone: 'text-[#F87171]',
+                },
+                EXCLUSAO_MEMBRO: {
+                  label: 'Exclusão de membro',
+                  tone: 'text-[#F87171]',
+                },
+                EXCLUSAO_FAMILIA: {
+                  label: 'Exclusão de família',
+                  tone: 'text-[#F87171]',
+                },
+              };
+              const meta = actionLabels[entry.action];
+              return (
+                <li
+                  key={entry.id}
+                  className="px-4 py-3 bg-[#0A0A0D] space-y-1 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className={`font-semibold ${meta.tone}`}>
+                      {meta.label} · {entry.targetLabel}
+                    </span>
+                    <span className="font-tabular text-zinc-500">
+                      {formatDateTimeBr(entry.createdAt)}
+                    </span>
+                  </div>
+                  <p className="text-zinc-300 leading-relaxed">{entry.summary}</p>
+                  <p className="text-zinc-500">
+                    Responsável: {entry.actorEmail} ({entry.actorRole})
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
     </div>
   );
 }

@@ -278,6 +278,48 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAuditLog(data) {
+      return data is map
+        && data.keys().hasAll([
+          'action',
+          'targetType',
+          'targetId',
+          'targetLabel',
+          'summary',
+          'actorUid',
+          'actorEmail',
+          'actorRole',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'action',
+          'targetType',
+          'targetId',
+          'targetLabel',
+          'summary',
+          'actorUid',
+          'actorEmail',
+          'actorRole',
+          'createdAt'
+        ])
+        && data.action in [
+          'APROVACAO',
+          'REJEICAO',
+          'EDICAO',
+          'EXCLUSAO_CADASTRO',
+          'EXCLUSAO_MEMBRO',
+          'EXCLUSAO_FAMILIA'
+        ]
+        && data.targetType in ['SUBMISSION', 'MEMBER', 'FAMILY']
+        && data.targetId is string && data.targetId.size() >= 3 && data.targetId.size() <= 128
+        && data.targetLabel is string && data.targetLabel.size() >= 2 && data.targetLabel.size() <= 160
+        && data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 500
+        && data.actorUid is string && data.actorUid.size() >= 3 && data.actorUid.size() <= 128
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
+        && data.actorRole in ['SECRETARIO', 'ADMIN_GERAL']
+        && data.createdAt is timestamp;
+    }
+
     // -----------------------------------------------------------------------
     // Collection Rules
     // -----------------------------------------------------------------------
@@ -352,7 +394,9 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if false;
+      allow delete: if isValidId(submissionId)
+        && isAdminGeral()
+        && existing().status == 'PENDENTE';
 
       match /history/{logId} {
         allow get: if isValidId(submissionId) && isValidId(logId) && isAuthorizedAdmin();
@@ -495,6 +539,29 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
 
       allow delete: if false;
+    }
+
+    // Trilha central imutável de auditoria (aprovações, rejeições, edições e exclusões)
+    match /auditLogs/{logId} {
+      allow get: if isValidId(logId) && isAuthorizedAdmin();
+      allow list: if isAuthorizedAdmin();
+
+      allow create: if isValidId(logId)
+        && isAuthorizedAdmin()
+        && isValidAuditLog(incoming())
+        && incoming().actorUid == request.auth.uid
+        && incoming().actorEmail == request.auth.token.email
+        && incoming().createdAt == request.time
+        && (
+          !(incoming().action in ['EXCLUSAO_CADASTRO', 'EXCLUSAO_MEMBRO', 'EXCLUSAO_FAMILIA'])
+          || isAdminGeral()
+        )
+        && (
+          incoming().actorRole != 'ADMIN_GERAL'
+          || isAdminGeral()
+        );
+
+      allow update, delete: if false;
     }
   }
 }

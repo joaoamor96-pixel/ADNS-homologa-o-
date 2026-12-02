@@ -361,6 +361,72 @@
         "updatedAt"
       ]
     },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Trilha central imutável de auditoria para aprovações, rejeições, edições e exclusões.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "APROVACAO",
+            "REJEICAO",
+            "EDICAO",
+            "EXCLUSAO_CADASTRO",
+            "EXCLUSAO_MEMBRO",
+            "EXCLUSAO_FAMILIA"
+          ]
+        },
+        "targetType": {
+          "type": "string",
+          "enum": ["SUBMISSION", "MEMBER", "FAMILY"]
+        },
+        "targetId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "targetLabel": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 500
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "actorEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "actorRole": {
+          "type": "string",
+          "enum": ["SECRETARIO", "ADMIN_GERAL"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "action",
+        "targetType",
+        "targetId",
+        "targetLabel",
+        "summary",
+        "actorUid",
+        "actorEmail",
+        "actorRole",
+        "createdAt"
+      ]
+    },
     "ChurchSettingsDoc": {
       "title": "ChurchSettingsDoc",
       "description": "Identificação institucional exibida no painel e no formulário público.",
@@ -394,7 +460,7 @@
       "schema": {
         "$ref": "#/entities/RegistrationSubmission"
       },
-      "description": "Envios públicos de cadastro (escrita anônima somente com status PENDENTE; leitura/atualização restrita a administradores autorizados)."
+      "description": "Envios públicos de cadastro (escrita anônima somente com status PENDENTE; leitura/atualização restrita a administradores autorizados; exclusão de pendentes restrita a ADMIN_GERAL)."
     },
     "/submissions/{submissionId}/history/{logId}": {
       "schema": {
@@ -406,19 +472,25 @@
       "schema": {
         "$ref": "#/entities/FamilyRecord"
       },
-      "description": "Núcleos familiares aprovados pela Secretaria."
+      "description": "Núcleos familiares aprovados pela Secretaria (exclusão restrita a ADMIN_GERAL)."
     },
     "/members/{memberId}": {
       "schema": {
         "$ref": "#/entities/MemberRecord"
       },
-      "description": "Membros aprovados pela Secretaria."
+      "description": "Membros aprovados pela Secretaria (exclusão restrita a ADMIN_GERAL)."
     },
     "/members/{memberId}/history/{logId}": {
       "schema": {
         "$ref": "#/entities/HistoryLog"
       },
       "description": "Histórico imutável de alterações em fichas de membros."
+    },
+    "/auditLogs/{logId}": {
+      "schema": {
+        "$ref": "#/entities/AuditLog"
+      },
+      "description": "Trilha central imutável de auditoria para operações administrativas e exclusões."
     },
     "/admins/{adminId}": {
       "schema": {

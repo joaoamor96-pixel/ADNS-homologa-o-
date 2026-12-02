@@ -24,12 +24,16 @@ import {
   addAuthorizedAdmin,
   approveSubmission,
   checkAdminAuthorization,
+  deleteFamilyWithMembers,
+  deleteIndividualMember,
+  deletePendingSubmission,
   fetchPublicChurchSettings,
   rejectSubmission,
   removeAuthorizedAdmin,
   saveChurchSettings,
   submitPublicRegistration,
   subscribeAdmins,
+  subscribeAuditLogs,
   subscribeChurchSettings,
   subscribeFamilies,
   subscribeMembers,
@@ -41,6 +45,7 @@ import {
 import type {
   AdminUser,
   AppMode,
+  AuditLogEntry,
   AuthenticatedAdminProfile,
   ChurchSettings,
   CoupleAnniversary,
@@ -88,6 +93,7 @@ export default function App() {
   const [members, setMembers] = useState<MemberRecord[]>([]);
   const [submissions, setSubmissions] = useState<RegistrationSubmission[]>([]);
   const [admins, setAdmins] = useState<AdminUser[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
 
   const [settings, setSettings] = useState<ChurchSettings>({
     churchName: 'Assembleia de Deus – Ministério de Taubaté',
@@ -146,6 +152,7 @@ export default function App() {
       setMembers([]);
       setSubmissions([]);
       setAdmins([]);
+      setAuditLogs([]);
       return;
     }
 
@@ -153,6 +160,7 @@ export default function App() {
     const unsubFamilies = subscribeFamilies(setFamilies);
     const unsubMembers = subscribeMembers(setMembers);
     const unsubAdmins = subscribeAdmins(setAdmins);
+    const unsubAuditLogs = subscribeAuditLogs(setAuditLogs);
     const unsubSettings = subscribeChurchSettings((partial) => {
       setSettings((prev) => ({
         ...prev,
@@ -166,6 +174,7 @@ export default function App() {
       unsubFamilies();
       unsubMembers();
       unsubAdmins();
+      unsubAuditLogs();
       unsubSettings();
     };
   }, [authReady, adminProfile]);
@@ -490,6 +499,7 @@ export default function App() {
           {activeSection === 'submissions' && (
             <SubmissionsPage
               submissions={submissions}
+              canDelete={adminProfile.role === 'ADMIN_GERAL'}
               onApprove={async (sub) => {
                 await approveSubmission(sub, adminProfile);
                 showToast(`Cadastro de ${sub.primary.fullName} aprovado no Firestore.`);
@@ -502,6 +512,10 @@ export default function App() {
                 await updatePendingSubmission(sub, updates, adminProfile);
                 showToast(`Dados de ${updates.primary.fullName} atualizados.`);
               }}
+              onDeletePending={async (sub) => {
+                await deletePendingSubmission(sub, adminProfile);
+                showToast(`Solicitação pendente ${sub.protocolId} excluída.`);
+              }}
             />
           )}
 
@@ -509,9 +523,18 @@ export default function App() {
             <MembersPage
               members={members}
               families={families}
+              canDelete={adminProfile.role === 'ADMIN_GERAL'}
               onUpdateMember={async (member, updates) => {
                 await updateMemberRecord(member, updates, adminProfile);
                 showToast(`Ficha de ${updates.fullName} atualizada no Firestore.`);
+              }}
+              onDeleteMember={async (member, famMembers) => {
+                await deleteIndividualMember(member, famMembers, adminProfile);
+                showToast(`Membro ${member.fullName} excluído com registro em auditoria.`);
+              }}
+              onDeleteFamily={async (family, famMembers) => {
+                await deleteFamilyWithMembers(family, famMembers, adminProfile);
+                showToast(`Família ${family.familyName} excluída com registro em auditoria.`);
               }}
             />
           )}
@@ -527,6 +550,7 @@ export default function App() {
               settings={settings}
               currentAdmin={adminProfile}
               admins={admins}
+              auditLogs={auditLogs}
               onSaveSettings={async (next) => {
                 await saveChurchSettings(next, adminProfile);
                 setSettings(next);

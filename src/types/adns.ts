@@ -20,6 +20,29 @@ export type FamilyRole = 'TITULAR' | 'CONJUGE' | 'FILHO';
 
 export type AdminRole = 'SECRETARIO' | 'ADMIN_GERAL';
 
+export type AuditAction =
+  | 'APROVACAO'
+  | 'REJEICAO'
+  | 'EDICAO'
+  | 'EXCLUSAO_CADASTRO'
+  | 'EXCLUSAO_MEMBRO'
+  | 'EXCLUSAO_FAMILIA';
+
+export type AuditTargetType = 'SUBMISSION' | 'MEMBER' | 'FAMILY';
+
+export interface AuditLogEntry {
+  id: string;
+  action: AuditAction;
+  targetType: AuditTargetType;
+  targetId: string;
+  targetLabel: string;
+  summary: string;
+  actorUid: string;
+  actorEmail: string;
+  actorRole: AdminRole;
+  createdAt: string;
+}
+
 export interface HistoryEntry {
   id: string;
   action: 'APROVACAO' | 'REJEICAO' | 'EDICAO';

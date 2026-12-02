@@ -1,0 +1,806 @@
+import type { User } from 'firebase/auth';
+import {
+  collection,
+  deleteDoc,
+  deleteField,
+  doc,
+  getDoc,
+  onSnapshot,
+  orderBy,
+  query,
+  runTransaction,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  writeBatch,
+  type Unsubscribe,
+} from 'firebase/firestore';
+import {
+  BOOTSTRAPPED_ADMIN_EMAIL,
+  db,
+  OperationType,
+  handleFirestoreError,
+} from '../firebase';
+import type {
+  AdminRole,
+  AdminUser,
+  AuthenticatedAdminProfile,
+  ChurchSettings,
+  FamilyRecord,
+  FamilyRole,
+  HistoryEntry,
+  MaritalStatus,
+  MemberRecord,
+  RegistrationSubmission,
+  SubmissionPersonInput,
+} from '../types/adns';
+
+function toIsoString(val: unknown): string {
+  if (val instanceof Timestamp) {
+    return val.toDate().toISOString();
+  }
+  if (typeof val === 'string') return val;
+  return new Date().toISOString();
+}
+
+function makeShortId(prefix: string): string {
+  const rand = Math.random().toString(36).slice(2, 7).toUpperCase();
+  return `${prefix}_${Date.now()}_${rand}`;
+}
+
+function makeSubmissionProtocolId(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const rand = Math.random().toString(36).slice(2, 7).toUpperCase();
+  return `SOL_${y}${m}${d}_${rand}`;
+}
+
+function buildFamilySurnameLabel(fullName: string): string {
+  const parts = fullName.trim().split(/\s+/);
+  const last = parts[parts.length - 1] || fullName.trim();
+  return `Família ${last}`;
+}
+
+export async function checkAdminAuthorization(
+  user: User,
+): Promise<AuthenticatedAdminProfile | null> {
+  const email = user.email?.trim() || '';
+  if (!user.emailVerified || !email) {
+    return null;
+  }
+
+  if (email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL.toLowerCase()) {
+    return {
+      uid: user.uid,
+      email,
+      displayName: user.displayName || 'Administrador Geral',
+      photoURL: user.photoURL || undefined,
+      role: 'ADMIN_GERAL',
+      isBootstrapped: true,
+    };
+  }
+
+  const adminPath = `admins/${user.uid}`;
+  try {
+    const snap = await getDoc(doc(db, 'admins', user.uid));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    if (data.active !== true) return null;
+    const role: AdminRole =
+      data.role === 'ADMIN_GERAL' ? 'ADMIN_GERAL' : 'SECRETARIO';
+    return {
+      uid: user.uid,
+      email,
+      displayName:
+        (typeof data.displayName === 'string' && data.displayName) ||
+        user.displayName ||
+        email,
+      photoURL: user.photoURL || undefined,
+      role,
+      isBootstrapped: false,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.GET, adminPath);
+  }
+}
+
+export async function fetchPublicChurchSettings(): Promise<Partial<ChurchSettings> | null> {
+  try {
+    const snap = await getDoc(doc(db, 'settings', 'church'));
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return {
+      churchName:
+        typeof data.churchName === 'string' ? data.churchName : undefined,
+      sectorName:
+        typeof data.sectorName === 'string' ? data.sectorName : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveChurchSettings(
+  next: ChurchSettings,
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  const path = 'settings/church';
+  try {
+    await setDoc(doc(db, 'settings', 'church'), {
+      churchName: next.churchName.trim().slice(0, 160),
+      sectorName: next.sectorName.trim().slice(0, 100),
+      updatedByUid: admin.uid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function submitPublicRegistration(
+  payload: Omit<
+    RegistrationSubmission,
+    'id' | 'protocolId' | 'submittedAt' | 'status'
+  >,
+): Promise<string> {
+  const protocolId = makeSubmissionProtocolId();
+  const path = `submissions/${protocolId}`;
+
+  const cleanSpouse = payload.spouse
+    ? {
+        fullName: payload.spouse.fullName.trim().slice(0, 120),
+        birthDate: payload.spouse.birthDate.trim().slice(0, 10),
+        phone: payload.spouse.phone.trim().slice(0, 30),
+      }
+    : undefined;
+
+  const cleanChildren = payload.children.slice(0, 10).map((child) => ({
+    fullName: child.fullName.trim().slice(0, 120),
+    birthDate: child.birthDate.trim().slice(0, 10),
+    phone: child.phone.trim().slice(0, 30),
+  }));
+
+  const docBody = {
+    protocolId,
+    status: 'PENDENTE',
+    congregation: (payload.congregation ?? '').trim().slice(0, 120),
+    primary: {
+      fullName: payload.primary.fullName.trim().slice(0, 120),
+      birthDate: payload.primary.birthDate.trim().slice(0, 10),
+      phone: payload.primary.phone.trim().slice(0, 30),
+      maritalStatus: payload.primary.maritalStatus,
+      marriageDate:
+        payload.primary.maritalStatus === 'Casado(a)' &&
+        payload.primary.marriageDate
+          ? payload.primary.marriageDate.trim().slice(0, 10)
+          : '',
+    },
+    hasSpouse: Boolean(cleanSpouse),
+    ...(cleanSpouse ? { spouse: cleanSpouse } : {}),
+    childrenCount: cleanChildren.length,
+    children: cleanChildren,
+    lgpdConsent: true,
+    submittedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(doc(db, 'submissions', protocolId), docBody);
+    return protocolId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export function subscribeSubmissions(
+  onData: (items: RegistrationSubmission[]) => void,
+): Unsubscribe {
+  const path = 'submissions';
+  const q = query(collection(db, path), orderBy('submittedAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: RegistrationSubmission[] = snapshot.docs.map((snap) => {
+        const d = snap.data();
+        const primary = d.primary ?? {};
+        const spouse = d.hasSpouse && d.spouse ? d.spouse : undefined;
+        return {
+          id: snap.id,
+          protocolId:
+            typeof d.protocolId === 'string' ? d.protocolId : snap.id,
+          submittedAt: toIsoString(d.submittedAt),
+          updatedAt: d.updatedAt ? toIsoString(d.updatedAt) : undefined,
+          status:
+            d.status === 'APROVADO' || d.status === 'REJEITADO'
+              ? d.status
+              : 'PENDENTE',
+          rejectionReason:
+            typeof d.rejectionReason === 'string' && d.rejectionReason
+              ? d.rejectionReason
+              : undefined,
+          reviewedByUid:
+            typeof d.reviewedByUid === 'string' ? d.reviewedByUid : undefined,
+          reviewedByEmail:
+            typeof d.reviewedByEmail === 'string'
+              ? d.reviewedByEmail
+              : undefined,
+          reviewedAt: d.reviewedAt ? toIsoString(d.reviewedAt) : undefined,
+          congregation:
+            typeof d.congregation === 'string' && d.congregation
+              ? d.congregation
+              : undefined,
+          primary: {
+            fullName: String(primary.fullName ?? ''),
+            birthDate: String(primary.birthDate ?? ''),
+            phone: String(primary.phone ?? ''),
+            maritalStatus:
+              (primary.maritalStatus as MaritalStatus) ?? 'Solteiro(a)',
+            marriageDate:
+              typeof primary.marriageDate === 'string' && primary.marriageDate
+                ? primary.marriageDate
+                : undefined,
+          },
+          spouse: spouse
+            ? {
+                fullName: String(spouse.fullName ?? ''),
+                birthDate: String(spouse.birthDate ?? ''),
+                phone: String(spouse.phone ?? ''),
+              }
+            : undefined,
+          children: Array.isArray(d.children)
+            ? d.children.map((c: Record<string, unknown>) => ({
+                fullName: String(c.fullName ?? ''),
+                birthDate: String(c.birthDate ?? ''),
+                phone: String(c.phone ?? ''),
+              }))
+            : [],
+          lgpdConsent: Boolean(d.lgpdConsent),
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    },
+  );
+}
+
+export function subscribeFamilies(
+  onData: (items: FamilyRecord[]) => void,
+): Unsubscribe {
+  const path = 'families';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: FamilyRecord[] = snapshot.docs.map((snap) => {
+        const d = snap.data();
+        return {
+          id: snap.id,
+          familyName: String(d.familyName ?? ''),
+          primaryMemberId: String(d.primaryMemberId ?? ''),
+          spouseName:
+            typeof d.spouseName === 'string' && d.spouseName
+              ? d.spouseName
+              : undefined,
+          marriageDate:
+            typeof d.marriageDate === 'string' && d.marriageDate
+              ? d.marriageDate
+              : undefined,
+          childrenCount:
+            typeof d.childrenCount === 'number' ? d.childrenCount : 0,
+          sourceSubmissionId:
+            typeof d.sourceSubmissionId === 'string'
+              ? d.sourceSubmissionId
+              : undefined,
+          createdByUid:
+            typeof d.createdByUid === 'string' ? d.createdByUid : undefined,
+          createdAt: toIsoString(d.createdAt),
+          updatedAt: d.updatedAt ? toIsoString(d.updatedAt) : undefined,
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    },
+  );
+}
+
+export function subscribeMembers(
+  onData: (items: MemberRecord[]) => void,
+): Unsubscribe {
+  const path = 'members';
+  const q = query(collection(db, path), orderBy('approvedAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: MemberRecord[] = snapshot.docs.map((snap) => {
+        const d = snap.data();
+        return {
+          id: snap.id,
+          familyId: String(d.familyId ?? ''),
+          familyName: String(d.familyName ?? ''),
+          role:
+            d.role === 'CONJUGE' || d.role === 'FILHO' ? d.role : 'TITULAR',
+          fullName: String(d.fullName ?? ''),
+          birthDate: String(d.birthDate ?? ''),
+          phone: String(d.phone ?? ''),
+          maritalStatus:
+            typeof d.maritalStatus === 'string' && d.maritalStatus
+              ? (d.maritalStatus as MaritalStatus)
+              : undefined,
+          marriageDate:
+            typeof d.marriageDate === 'string' && d.marriageDate
+              ? d.marriageDate
+              : undefined,
+          congregation:
+            typeof d.congregation === 'string' && d.congregation
+              ? d.congregation
+              : undefined,
+          sourceSubmissionId:
+            typeof d.sourceSubmissionId === 'string'
+              ? d.sourceSubmissionId
+              : undefined,
+          approvedByUid:
+            typeof d.approvedByUid === 'string' ? d.approvedByUid : undefined,
+          approvedByEmail:
+            typeof d.approvedByEmail === 'string'
+              ? d.approvedByEmail
+              : undefined,
+          approvedAt: toIsoString(d.approvedAt),
+          updatedAt: d.updatedAt ? toIsoString(d.updatedAt) : undefined,
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    },
+  );
+}
+
+export function subscribeAdmins(
+  onData: (items: AdminUser[]) => void,
+): Unsubscribe {
+  const path = 'admins';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      const list: AdminUser[] = snapshot.docs.map((snap) => {
+        const d = snap.data();
+        return {
+          uid: snap.id,
+          email: String(d.email ?? ''),
+          displayName: String(d.displayName ?? ''),
+          role: d.role === 'ADMIN_GERAL' ? 'ADMIN_GERAL' : 'SECRETARIO',
+          active: Boolean(d.active),
+          createdByUid: String(d.createdByUid ?? ''),
+          createdAt: toIsoString(d.createdAt),
+          updatedAt: d.updatedAt ? toIsoString(d.updatedAt) : undefined,
+        };
+      });
+      onData(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    },
+  );
+}
+
+export function subscribeChurchSettings(
+  onData: (partial: Partial<ChurchSettings>) => void,
+): Unsubscribe {
+  const path = 'settings/church';
+  return onSnapshot(
+    doc(db, 'settings', 'church'),
+    (snap) => {
+      if (!snap.exists()) return;
+      const data = snap.data();
+      onData({
+        churchName:
+          typeof data.churchName === 'string' ? data.churchName : undefined,
+        sectorName:
+          typeof data.sectorName === 'string' ? data.sectorName : undefined,
+      });
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.GET, path);
+    },
+  );
+}
+
+export function subscribeSubmissionHistory(
+  submissionId: string,
+  onData: (items: HistoryEntry[]) => void,
+): Unsubscribe {
+  const path = `submissions/${submissionId}/history`;
+  const q = query(collection(db, 'submissions', submissionId, 'history'), orderBy('createdAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      onData(
+        snapshot.docs.map((snap) => {
+          const d = snap.data();
+          return {
+            id: snap.id,
+            action:
+              d.action === 'APROVACAO' || d.action === 'REJEICAO'
+                ? d.action
+                : 'EDICAO',
+            summary: String(d.summary ?? ''),
+            actorUid: String(d.actorUid ?? ''),
+            actorEmail: String(d.actorEmail ?? ''),
+            createdAt: toIsoString(d.createdAt),
+          };
+        }),
+      );
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    },
+  );
+}
+
+export function subscribeMemberHistory(
+  memberId: string,
+  onData: (items: HistoryEntry[]) => void,
+): Unsubscribe {
+  const path = `members/${memberId}/history`;
+  const q = query(collection(db, 'members', memberId, 'history'), orderBy('createdAt', 'desc'));
+  return onSnapshot(
+    q,
+    (snapshot) => {
+      onData(
+        snapshot.docs.map((snap) => {
+          const d = snap.data();
+          return {
+            id: snap.id,
+            action:
+              d.action === 'APROVACAO' || d.action === 'REJEICAO'
+                ? d.action
+                : 'EDICAO',
+            summary: String(d.summary ?? ''),
+            actorUid: String(d.actorUid ?? ''),
+            actorEmail: String(d.actorEmail ?? ''),
+            createdAt: toIsoString(d.createdAt),
+          };
+        }),
+      );
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    },
+  );
+}
+
+export async function approveSubmission(
+  submission: RegistrationSubmission,
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  const batch = writeBatch(db);
+  const familyId = makeShortId('fam');
+  const primaryId = makeShortId('mem0');
+  const familyName = buildFamilySurnameLabel(submission.primary.fullName);
+  const congregation = (submission.congregation ?? '').trim().slice(0, 120);
+  const marriageDate = (submission.primary.marriageDate ?? '').trim().slice(0, 10);
+
+  batch.set(doc(db, 'families', familyId), {
+    familyName: familyName.slice(0, 120),
+    primaryMemberId: primaryId,
+    spouseName: submission.spouse ? submission.spouse.fullName.trim().slice(0, 120) : '',
+    marriageDate,
+    childrenCount: submission.children.length,
+    sourceSubmissionId: submission.id,
+    createdByUid: admin.uid,
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  batch.set(doc(db, 'members', primaryId), {
+    familyId,
+    familyName: familyName.slice(0, 120),
+    role: 'TITULAR',
+    fullName: submission.primary.fullName.trim().slice(0, 120),
+    birthDate: submission.primary.birthDate.trim().slice(0, 10),
+    phone: submission.primary.phone.trim().slice(0, 30),
+    maritalStatus: submission.primary.maritalStatus,
+    marriageDate,
+    congregation,
+    sourceSubmissionId: submission.id,
+    approvedByUid: admin.uid,
+    approvedByEmail: admin.email,
+    approvedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  if (submission.spouse) {
+    const spouseId = makeShortId('mem1');
+    batch.set(doc(db, 'members', spouseId), {
+      familyId,
+      familyName: familyName.slice(0, 120),
+      role: 'CONJUGE',
+      fullName: submission.spouse.fullName.trim().slice(0, 120),
+      birthDate: submission.spouse.birthDate.trim().slice(0, 10),
+      phone: submission.spouse.phone.trim().slice(0, 30),
+      maritalStatus: 'Casado(a)',
+      marriageDate,
+      congregation,
+      sourceSubmissionId: submission.id,
+      approvedByUid: admin.uid,
+      approvedByEmail: admin.email,
+      approvedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  submission.children.forEach((child, idx) => {
+    const childId = makeShortId(`memc${idx}`);
+    batch.set(doc(db, 'members', childId), {
+      familyId,
+      familyName: familyName.slice(0, 120),
+      role: 'FILHO',
+      fullName: child.fullName.trim().slice(0, 120),
+      birthDate: child.birthDate.trim().slice(0, 10),
+      phone: child.phone.trim().slice(0, 30),
+      maritalStatus: '',
+      marriageDate: '',
+      congregation,
+      sourceSubmissionId: submission.id,
+      approvedByUid: admin.uid,
+      approvedByEmail: admin.email,
+      approvedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  batch.update(doc(db, 'submissions', submission.id), {
+    status: 'APROVADO',
+    reviewedByUid: admin.uid,
+    reviewedByEmail: admin.email,
+    reviewedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  const logId = makeShortId('log');
+  const totalCount = 1 + (submission.spouse ? 1 : 0) + submission.children.length;
+  batch.set(doc(db, 'submissions', submission.id, 'history', logId), {
+    action: 'APROVACAO',
+    summary: `Cadastro aprovado para ${familyName} (${totalCount} ${totalCount === 1 ? 'integrante' : 'integrantes'}).`,
+    actorUid: admin.uid,
+    actorEmail: admin.email,
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `submissions/${submission.id}`);
+  }
+}
+
+export async function rejectSubmission(
+  submission: RegistrationSubmission,
+  reason: string,
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  const cleanReason = reason.trim().slice(0, 500);
+  const batch = writeBatch(db);
+
+  batch.update(doc(db, 'submissions', submission.id), {
+    status: 'REJEITADO',
+    rejectionReason: cleanReason,
+    reviewedByUid: admin.uid,
+    reviewedByEmail: admin.email,
+    reviewedAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  });
+
+  const logId = makeShortId('log');
+  batch.set(doc(db, 'submissions', submission.id, 'history', logId), {
+    action: 'REJEICAO',
+    summary: cleanReason
+      ? `Solicitação rejeitada: ${cleanReason}`.slice(0, 400)
+      : 'Solicitação marcada como rejeitada pela Secretaria.',
+    actorUid: admin.uid,
+    actorEmail: admin.email,
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `submissions/${submission.id}`);
+  }
+}
+
+export async function updatePendingSubmission(
+  submission: RegistrationSubmission,
+  updates: {
+    congregation?: string;
+    primary: RegistrationSubmission['primary'];
+    spouse?: SubmissionPersonInput;
+    children: SubmissionPersonInput[];
+  },
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  const batch = writeBatch(db);
+  const cleanSpouse = updates.spouse
+    ? {
+        fullName: updates.spouse.fullName.trim().slice(0, 120),
+        birthDate: updates.spouse.birthDate.trim().slice(0, 10),
+        phone: updates.spouse.phone.trim().slice(0, 30),
+      }
+    : undefined;
+  const cleanChildren = updates.children.slice(0, 10).map((c) => ({
+    fullName: c.fullName.trim().slice(0, 120),
+    birthDate: c.birthDate.trim().slice(0, 10),
+    phone: c.phone.trim().slice(0, 30),
+  }));
+
+  batch.update(doc(db, 'submissions', submission.id), {
+    congregation: (updates.congregation ?? '').trim().slice(0, 120),
+    primary: {
+      fullName: updates.primary.fullName.trim().slice(0, 120),
+      birthDate: updates.primary.birthDate.trim().slice(0, 10),
+      phone: updates.primary.phone.trim().slice(0, 30),
+      maritalStatus: updates.primary.maritalStatus,
+      marriageDate:
+        updates.primary.maritalStatus === 'Casado(a)' &&
+        updates.primary.marriageDate
+          ? updates.primary.marriageDate.trim().slice(0, 10)
+          : '',
+    },
+    hasSpouse: Boolean(cleanSpouse),
+    spouse: cleanSpouse ?? deleteField(),
+    childrenCount: cleanChildren.length,
+    children: cleanChildren,
+    updatedAt: serverTimestamp(),
+  });
+
+  const logId = makeShortId('log');
+  batch.set(doc(db, 'submissions', submission.id, 'history', logId), {
+    action: 'EDICAO',
+    summary: `Dados da solicitação de ${updates.primary.fullName.trim()} revisados pela Secretaria.`.slice(0, 400),
+    actorUid: admin.uid,
+    actorEmail: admin.email,
+    createdAt: serverTimestamp(),
+  });
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `submissions/${submission.id}`);
+  }
+}
+
+export async function updateMemberRecord(
+  member: MemberRecord,
+  updates: {
+    fullName: string;
+    birthDate: string;
+    phone: string;
+    role: FamilyRole;
+    familyName: string;
+    maritalStatus?: MaritalStatus | '';
+    marriageDate?: string;
+    congregation?: string;
+  },
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  const cleanMarriageDate =
+    updates.maritalStatus === 'Casado(a)' && updates.marriageDate
+      ? updates.marriageDate.trim().slice(0, 10)
+      : '';
+
+  const isPartner =
+    member.role === 'TITULAR' ||
+    member.role === 'CONJUGE' ||
+    updates.role === 'TITULAR' ||
+    updates.role === 'CONJUGE';
+
+  const memberRef = doc(db, 'members', member.id);
+  const familyRef = member.familyId ? doc(db, 'families', member.familyId) : null;
+  const logId = makeShortId('log');
+  const logRef = doc(db, 'members', member.id, 'history', logId);
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const familySnap =
+        isPartner && familyRef ? await tx.get(familyRef) : null;
+
+      tx.update(memberRef, {
+        familyName: updates.familyName.trim().slice(0, 120),
+        role: updates.role,
+        fullName: updates.fullName.trim().slice(0, 120),
+        birthDate: updates.birthDate.trim().slice(0, 10),
+        phone: updates.phone.trim().slice(0, 30),
+        maritalStatus: updates.maritalStatus ?? '',
+        marriageDate: cleanMarriageDate,
+        congregation: (updates.congregation ?? '').trim().slice(0, 120),
+        updatedAt: serverTimestamp(),
+      });
+
+      if (familySnap && familySnap.exists() && familyRef) {
+        const currentFamilyMarriageDate =
+          typeof familySnap.data().marriageDate === 'string'
+            ? familySnap.data().marriageDate
+            : '';
+        if (
+          cleanMarriageDate !== (member.marriageDate ?? '') ||
+          currentFamilyMarriageDate !== cleanMarriageDate
+        ) {
+          tx.update(familyRef, {
+            marriageDate: cleanMarriageDate,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      tx.set(logRef, {
+        action: 'EDICAO',
+        summary: `Ficha de ${updates.fullName.trim()} atualizada pela Secretaria.`.slice(0, 400),
+        actorUid: admin.uid,
+        actorEmail: admin.email,
+        createdAt: serverTimestamp(),
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `members/${member.id}`);
+  }
+}
+
+export async function addAuthorizedAdmin(
+  payload: {
+    uid: string;
+    email: string;
+    displayName: string;
+    role: AdminRole;
+  },
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  const uid = payload.uid.trim();
+  const path = `admins/${uid}`;
+  try {
+    await setDoc(doc(db, 'admins', uid), {
+      uid,
+      email: payload.email.trim().slice(0, 160),
+      displayName: payload.displayName.trim().slice(0, 120),
+      role: payload.role,
+      active: true,
+      createdByUid: admin.uid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function toggleAdminActive(
+  target: AdminUser,
+  nextActive: boolean,
+): Promise<void> {
+  const path = `admins/${target.uid}`;
+  try {
+    await updateDoc(doc(db, 'admins', target.uid), {
+      active: nextActive,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function removeAuthorizedAdmin(uid: string): Promise<void> {
+  const path = `admins/${uid}`;
+  try {
+    await deleteDoc(doc(db, 'admins', uid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}

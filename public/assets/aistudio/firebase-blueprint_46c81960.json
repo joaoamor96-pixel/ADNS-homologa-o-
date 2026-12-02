@@ -1,0 +1,368 @@
+{
+  "entities": {
+    "Family": {
+      "title": "Family",
+      "description": "Unidade familiar vinculada aos registros individuais de membros da Assembleia de Deus – Ministério de Taubaté – Setor ADNS",
+      "type": "object",
+      "properties": {
+        "primaryName": {
+          "type": "string",
+          "description": "Nome do responsável principal da família",
+          "minLength": 3,
+          "maxLength": 140
+        },
+        "registrationType": {
+          "type": "string",
+          "description": "Tipo do envio inicial (individual ou familiar)",
+          "enum": ["INDIVIDUAL", "FAMILIAR"]
+        },
+        "submittedChildrenCount": {
+          "type": "integer",
+          "description": "Quantidade de filhos enviados no cadastro inicial (0 a 10)"
+        },
+        "status": {
+          "type": "string",
+          "description": "Status geral da família na secretaria",
+          "enum": ["PENDENTE", "APROVADO", "REJEITADO"]
+        },
+        "lgpdConsent": {
+          "type": "boolean",
+          "description": "Consentimento LGPD confirmado pelo responsável"
+        },
+        "rejectionReason": {
+          "type": "string",
+          "description": "Motivo opcional caso a família seja rejeitada",
+          "maxLength": 400
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "description": "UID do administrador que analisou a família",
+          "maxLength": 128
+        },
+        "reviewedByEmail": {
+          "type": "string",
+          "description": "E-mail do administrador que analisou a família",
+          "maxLength": 160
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data/hora da análise",
+          "maxLength": 50
+        },
+        "lastEditedByUid": {
+          "type": "string",
+          "description": "UID do último administrador que editou a família",
+          "maxLength": 128
+        },
+        "lastEditedByEmail": {
+          "type": "string",
+          "description": "E-mail do último administrador que editou a família",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data/hora de criação"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data/hora da última atualização"
+        }
+      },
+      "required": [
+        "primaryName",
+        "registrationType",
+        "submittedChildrenCount",
+        "status",
+        "lgpdConsent",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemberPerson": {
+      "title": "MemberPerson",
+      "description": "Registro individual de cada pessoa (responsável, cônjuge ou filho) vinculado a uma família",
+      "type": "object",
+      "properties": {
+        "familyId": {
+          "type": "string",
+          "description": "Identificador único da família",
+          "minLength": 3,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "familyRole": {
+          "type": "string",
+          "description": "Papel da pessoa na família",
+          "enum": ["RESPONSAVEL", "CONJUGE", "FILHO"]
+        },
+        "slotIndex": {
+          "type": "integer",
+          "description": "Posição estrutural no envio (0=Responsável, 1=Cônjuge, 2..11=Filhos até o máximo de 10)"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Nome completo da pessoa",
+          "minLength": 3,
+          "maxLength": 140
+        },
+        "birthDate": {
+          "type": "string",
+          "description": "Data de nascimento (YYYY-MM-DD)",
+          "minLength": 4,
+          "maxLength": 20
+        },
+        "phone": {
+          "type": "string",
+          "description": "Telefone ou WhatsApp (obrigatório para responsável e cônjuge, opcional para filhos)",
+          "maxLength": 30
+        },
+        "normalizedPhone": {
+          "type": "string",
+          "description": "Apenas dígitos do telefone para cruzamento administrativo",
+          "maxLength": 20
+        },
+        "normalizedNameDob": {
+          "type": "string",
+          "description": "Nome completo normalizado combinado com data de nascimento para cruzamento administrativo",
+          "minLength": 5,
+          "maxLength": 180
+        },
+        "maritalStatus": {
+          "type": "string",
+          "description": "Estado civil do membro (obrigatório no envio público para responsável/cônjuge; opcional para filhos e registros anteriores)",
+          "enum": ["Solteiro(a)", "Casado(a)"]
+        },
+        "marriageDate": {
+          "type": "string",
+          "description": "Data do casamento (opcional quando Casado(a); vazio/ausente quando Solteiro(a))",
+          "maxLength": 20
+        },
+        "lgpdConsent": {
+          "type": "boolean",
+          "description": "Consentimento LGPD"
+        },
+        "status": {
+          "type": "string",
+          "description": "Situação individual da pessoa na secretaria",
+          "enum": ["PENDENTE", "APROVADO", "REJEITADO"]
+        },
+        "rejectionReason": {
+          "type": "string",
+          "description": "Motivo opcional caso rejeitado",
+          "maxLength": 400
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "description": "UID do administrador que analisou",
+          "maxLength": 128
+        },
+        "reviewedByEmail": {
+          "type": "string",
+          "description": "E-mail do administrador que analisou",
+          "maxLength": 160
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data/hora da análise",
+          "maxLength": 50
+        },
+        "lastEditedByUid": {
+          "type": "string",
+          "description": "UID do último administrador que editou",
+          "maxLength": 128
+        },
+        "lastEditedByEmail": {
+          "type": "string",
+          "description": "E-mail do último administrador que editou",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data/hora de criação"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data/hora da última atualização"
+        }
+      },
+      "required": [
+        "familyId",
+        "familyRole",
+        "slotIndex",
+        "fullName",
+        "birthDate",
+        "normalizedNameDob",
+        "lgpdConsent",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Registro imutável de aprovações, rejeições, vínculos familiares e edições pela secretaria",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "description": "Tipo da ação administrativa",
+          "enum": ["APROVACAO", "REJEICAO", "EDICAO", "VINCULO_FAMILIAR"]
+        },
+        "summary": {
+          "type": "string",
+          "description": "Descrição legível da alteração realizada",
+          "minLength": 3,
+          "maxLength": 1000
+        },
+        "changedFields": {
+          "type": "string",
+          "description": "Lista textual dos campos alterados",
+          "maxLength": 400
+        },
+        "adminUid": {
+          "type": "string",
+          "description": "UID do administrador",
+          "maxLength": 128
+        },
+        "adminEmail": {
+          "type": "string",
+          "description": "E-mail do administrador",
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Data/hora do log"
+        }
+      },
+      "required": ["action", "summary", "adminUid", "adminEmail", "createdAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Administrador autorizado da secretaria do Setor ADNS",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "UID no Firebase Auth",
+          "minLength": 5,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "description": "E-mail Google verificado",
+          "minLength": 5,
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Nome do administrador",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "description": "Perfil administrativo",
+          "enum": ["SECRETARIO", "ADMIN_GERAL"]
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Indica se o acesso está ativo"
+        },
+        "createdByUid": {
+          "type": "string",
+          "description": "UID do administrador que concedeu acesso",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "role", "active", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "ChurchSetting": {
+      "title": "ChurchSetting",
+      "description": "Identidade visual oficial da Assembleia de Deus – Ministério de Taubaté – Setor ADNS",
+      "type": "object",
+      "properties": {
+        "churchName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "sectorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "logoDataUrl": {
+          "type": "string",
+          "maxLength": 450000
+        },
+        "updatedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["churchName", "sectorName", "updatedByUid", "updatedAt"]
+    },
+    "LegacyMemberRegistration": {
+      "title": "LegacyMemberRegistration",
+      "description": "Coleção preservada de cadastros enviados anteriormente para consulta e incorporação segura sem perda de dados",
+      "type": "object",
+      "properties": {
+        "fullName": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "birthDate": { "type": "string", "minLength": 4, "maxLength": 20 },
+        "phone": { "type": "string", "minLength": 8, "maxLength": 30 },
+        "status": { "type": "string", "enum": ["PENDENTE", "APROVADO", "REJEITADO"] }
+      },
+      "required": ["fullName", "birthDate", "phone", "status"]
+    }
+  },
+  "firestore": {
+    "/families/{familyId}": {
+      "schema": { "$ref": "#/entities/Family" },
+      "description": "Famílias cadastradas com identificador único e status analisado pela secretaria"
+    },
+    "/families/{familyId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Histórico imutável de alterações da família"
+    },
+    "/members/{memberId}": {
+      "schema": { "$ref": "#/entities/MemberPerson" },
+      "description": "Pessoas cadastradas individualmente e vinculadas à sua família via familyId"
+    },
+    "/members/{memberId}/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Histórico imutável de alterações da pessoa"
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Administradores autorizados da secretaria"
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/ChurchSetting" },
+      "description": "Identidade visual oficial (documento branding)"
+    },
+    "/registrations/{registrationId}": {
+      "schema": { "$ref": "#/entities/LegacyMemberRegistration" },
+      "description": "Cadastros existentes preservados em modo somente leitura/gerência administrativa"
+    }
+  }
+}

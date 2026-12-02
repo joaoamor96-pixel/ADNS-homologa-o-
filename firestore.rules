@@ -1,0 +1,500 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: default deny everything
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -----------------------------------------------------------------------
+    // Global Helpers
+    // -----------------------------------------------------------------------
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 3 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isIsoDate(val) {
+      return val is string && val.size() == 10 && val.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isOptionalIsoDate(val) {
+      return val is string && (val == '' || isIsoDate(val));
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedEmail() && request.auth.token.email == 'joao.amor96@gmail.com';
+    }
+
+    function isRegisteredAdmin() {
+      return isVerifiedEmail()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role in ['SECRETARIO', 'ADMIN_GERAL'];
+    }
+
+    function isAuthorizedAdmin() {
+      return isBootstrappedAdmin() || isRegisteredAdmin();
+    }
+
+    function isAdminGeral() {
+      return isBootstrappedAdmin()
+        || (isVerifiedEmail()
+          && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true
+          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'ADMIN_GERAL');
+    }
+
+    // -----------------------------------------------------------------------
+    // Validation Blueprints
+    // -----------------------------------------------------------------------
+
+    function isValidPersonMap(person) {
+      return person is map
+        && person.keys().hasAll(['fullName', 'birthDate', 'phone'])
+        && person.keys().hasOnly(['fullName', 'birthDate', 'phone'])
+        && person.fullName is string && person.fullName.size() >= 3 && person.fullName.size() <= 120
+        && isIsoDate(person.birthDate)
+        && person.phone is string && person.phone.size() <= 30;
+    }
+
+    function isValidPrimaryMap(primary) {
+      return primary is map
+        && primary.keys().hasAll(['fullName', 'birthDate', 'phone', 'maritalStatus', 'marriageDate'])
+        && primary.keys().hasOnly(['fullName', 'birthDate', 'phone', 'maritalStatus', 'marriageDate'])
+        && primary.fullName is string && primary.fullName.size() >= 3 && primary.fullName.size() <= 120
+        && isIsoDate(primary.birthDate)
+        && primary.phone is string && primary.phone.size() >= 8 && primary.phone.size() <= 30
+        && primary.maritalStatus in ['Solteiro(a)', 'Casado(a)', 'Viúvo(a)', 'Divorciado(a)']
+        && isOptionalIsoDate(primary.marriageDate);
+    }
+
+    function isValidChildrenList(children, count) {
+      return children is list
+        && count is int
+        && count >= 0
+        && count <= 10
+        && children.size() == count
+        && (children.size() == 0 || isValidPersonMap(children[0]))
+        && (children.size() <= 1 || isValidPersonMap(children[1]))
+        && (children.size() <= 2 || isValidPersonMap(children[2]))
+        && (children.size() <= 3 || isValidPersonMap(children[3]))
+        && (children.size() <= 4 || isValidPersonMap(children[4]))
+        && (children.size() <= 5 || isValidPersonMap(children[5]))
+        && (children.size() <= 6 || isValidPersonMap(children[6]))
+        && (children.size() <= 7 || isValidPersonMap(children[7]))
+        && (children.size() <= 8 || isValidPersonMap(children[8]))
+        && (children.size() <= 9 || isValidPersonMap(children[9]));
+    }
+
+    function isValidSubmission(data) {
+      return data is map
+        && data.keys().hasAll([
+          'protocolId',
+          'status',
+          'congregation',
+          'primary',
+          'hasSpouse',
+          'childrenCount',
+          'children',
+          'lgpdConsent',
+          'submittedAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'protocolId',
+          'status',
+          'congregation',
+          'primary',
+          'hasSpouse',
+          'spouse',
+          'childrenCount',
+          'children',
+          'lgpdConsent',
+          'rejectionReason',
+          'reviewedByUid',
+          'reviewedByEmail',
+          'reviewedAt',
+          'submittedAt',
+          'updatedAt'
+        ])
+        && data.protocolId is string && data.protocolId.size() >= 4 && data.protocolId.size() <= 40
+        && data.status in ['PENDENTE', 'APROVADO', 'REJEITADO']
+        && data.congregation is string && data.congregation.size() <= 120
+        && isValidPrimaryMap(data.primary)
+        && data.hasSpouse is bool
+        && (
+          (data.hasSpouse == true && ('spouse' in data) && isValidPersonMap(data.spouse))
+          || (data.hasSpouse == false && !('spouse' in data))
+        )
+        && isValidChildrenList(data.children, data.childrenCount)
+        && data.lgpdConsent is bool
+        && data.lgpdConsent == true
+        && (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 500))
+        && (!('reviewedByUid' in data) || (data.reviewedByUid is string && data.reviewedByUid.size() <= 128))
+        && (!('reviewedByEmail' in data) || (data.reviewedByEmail is string && data.reviewedByEmail.size() <= 160))
+        && (!('reviewedAt' in data) || data.reviewedAt is timestamp)
+        && data.submittedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidHistoryEntry(data) {
+      return data is map
+        && data.keys().hasAll(['action', 'summary', 'actorUid', 'actorEmail', 'createdAt'])
+        && data.keys().hasOnly(['action', 'summary', 'actorUid', 'actorEmail', 'createdAt'])
+        && data.action in ['APROVACAO', 'REJEICAO', 'EDICAO']
+        && data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 400
+        && data.actorUid is string && data.actorUid.size() >= 3 && data.actorUid.size() <= 128
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    function isValidFamily(data) {
+      return data is map
+        && data.keys().hasAll([
+          'familyName',
+          'primaryMemberId',
+          'spouseName',
+          'marriageDate',
+          'childrenCount',
+          'sourceSubmissionId',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'familyName',
+          'primaryMemberId',
+          'spouseName',
+          'marriageDate',
+          'childrenCount',
+          'sourceSubmissionId',
+          'createdByUid',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.familyName is string && data.familyName.size() >= 2 && data.familyName.size() <= 120
+        && data.primaryMemberId is string && data.primaryMemberId.size() >= 3 && data.primaryMemberId.size() <= 128
+        && data.spouseName is string && data.spouseName.size() <= 120
+        && isOptionalIsoDate(data.marriageDate)
+        && data.childrenCount is int && data.childrenCount >= 0 && data.childrenCount <= 10
+        && data.sourceSubmissionId is string && data.sourceSubmissionId.size() >= 3 && data.sourceSubmissionId.size() <= 128
+        && data.createdByUid is string && data.createdByUid.size() >= 3 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMember(data) {
+      return data is map
+        && data.keys().hasAll([
+          'familyId',
+          'familyName',
+          'role',
+          'fullName',
+          'birthDate',
+          'phone',
+          'maritalStatus',
+          'marriageDate',
+          'congregation',
+          'sourceSubmissionId',
+          'approvedByUid',
+          'approvedByEmail',
+          'approvedAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'familyId',
+          'familyName',
+          'role',
+          'fullName',
+          'birthDate',
+          'phone',
+          'maritalStatus',
+          'marriageDate',
+          'congregation',
+          'sourceSubmissionId',
+          'approvedByUid',
+          'approvedByEmail',
+          'approvedAt',
+          'updatedAt'
+        ])
+        && isValidId(data.familyId)
+        && data.familyName is string && data.familyName.size() >= 2 && data.familyName.size() <= 120
+        && data.role in ['TITULAR', 'CONJUGE', 'FILHO']
+        && data.fullName is string && data.fullName.size() >= 3 && data.fullName.size() <= 120
+        && isIsoDate(data.birthDate)
+        && data.phone is string && data.phone.size() <= 30
+        && data.maritalStatus in ['', 'Solteiro(a)', 'Casado(a)', 'Viúvo(a)', 'Divorciado(a)']
+        && isOptionalIsoDate(data.marriageDate)
+        && data.congregation is string && data.congregation.size() <= 120
+        && data.sourceSubmissionId is string && data.sourceSubmissionId.size() >= 3 && data.sourceSubmissionId.size() <= 128
+        && data.approvedByUid is string && data.approvedByUid.size() >= 3 && data.approvedByUid.size() <= 128
+        && data.approvedByEmail is string && data.approvedByEmail.size() >= 3 && data.approvedByEmail.size() <= 160
+        && data.approvedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdmin(data) {
+      return data is map
+        && data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'active', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.uid is string && data.uid.size() >= 3 && data.uid.size() <= 128
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
+        && data.role in ['SECRETARIO', 'ADMIN_GERAL']
+        && data.active is bool
+        && data.createdByUid is string && data.createdByUid.size() >= 3 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSettings(data) {
+      return data is map
+        && data.keys().hasAll(['churchName', 'sectorName', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['churchName', 'sectorName', 'updatedByUid', 'updatedAt'])
+        && data.churchName is string && data.churchName.size() >= 3 && data.churchName.size() <= 160
+        && data.sectorName is string && data.sectorName.size() >= 2 && data.sectorName.size() <= 100
+        && data.updatedByUid is string && data.updatedByUid.size() >= 3 && data.updatedByUid.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    // -----------------------------------------------------------------------
+    // Collection Rules
+    // -----------------------------------------------------------------------
+
+    // Solicitações do Cadastro Público (criação aberta sem login apenas PENDENTE; consulta/decisão somente Secretaria)
+    match /submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isAuthorizedAdmin();
+      allow list: if isAuthorizedAdmin();
+
+      allow create: if isValidId(submissionId)
+        && isValidSubmission(incoming())
+        && incoming().status == 'PENDENTE'
+        && incoming().lgpdConsent == true
+        && incoming().submittedAt == request.time
+        && incoming().updatedAt == request.time
+        && !('rejectionReason' in incoming())
+        && !('reviewedByUid' in incoming())
+        && !('reviewedByEmail' in incoming())
+        && !('reviewedAt' in incoming());
+
+      allow update: if isValidId(submissionId)
+        && isAuthorizedAdmin()
+        && isValidSubmission(incoming())
+        && incoming().protocolId == existing().protocolId
+        && incoming().submittedAt == existing().submittedAt
+        && incoming().updatedAt == request.time
+        && (
+          // Ação: Edição de solicitação pendente antes da aprovação
+          (
+            existing().status == 'PENDENTE'
+            && incoming().status == 'PENDENTE'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'congregation',
+              'primary',
+              'hasSpouse',
+              'spouse',
+              'childrenCount',
+              'children',
+              'updatedAt'
+            ])
+          )
+          // Ação: Aprovação da solicitação pendente
+          || (
+            existing().status == 'PENDENTE'
+            && incoming().status == 'APROVADO'
+            && incoming().reviewedByUid == request.auth.uid
+            && incoming().reviewedByEmail == request.auth.token.email
+            && incoming().reviewedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'reviewedByUid',
+              'reviewedByEmail',
+              'reviewedAt',
+              'updatedAt'
+            ])
+          )
+          // Ação: Rejeição da solicitação pendente
+          || (
+            existing().status == 'PENDENTE'
+            && incoming().status == 'REJEITADO'
+            && incoming().reviewedByUid == request.auth.uid
+            && incoming().reviewedByEmail == request.auth.token.email
+            && incoming().reviewedAt == request.time
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status',
+              'rejectionReason',
+              'reviewedByUid',
+              'reviewedByEmail',
+              'reviewedAt',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+
+      match /history/{logId} {
+        allow get: if isValidId(submissionId) && isValidId(logId) && isAuthorizedAdmin();
+        allow list: if isValidId(submissionId) && isAuthorizedAdmin();
+        allow create: if isValidId(submissionId)
+          && isValidId(logId)
+          && isAuthorizedAdmin()
+          && isValidHistoryEntry(incoming())
+          && incoming().actorUid == request.auth.uid
+          && incoming().actorEmail == request.auth.token.email
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/submissions/$(submissionId));
+        allow update, delete: if false;
+      }
+    }
+
+    // Famílias aprovadas
+    match /families/{familyId} {
+      allow get: if isValidId(familyId) && isAuthorizedAdmin();
+      allow list: if isAuthorizedAdmin();
+
+      allow create: if isValidId(familyId)
+        && isAuthorizedAdmin()
+        && isValidFamily(incoming())
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(familyId)
+        && isAuthorizedAdmin()
+        && isValidFamily(incoming())
+        && incoming().sourceSubmissionId == existing().sourceSubmissionId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'familyName',
+          'primaryMemberId',
+          'spouseName',
+          'marriageDate',
+          'childrenCount',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(familyId) && isAdminGeral();
+    }
+
+    // Membros aprovados
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && isAuthorizedAdmin();
+      allow list: if isAuthorizedAdmin();
+
+      allow create: if isValidId(memberId)
+        && isAuthorizedAdmin()
+        && isValidMember(incoming())
+        && incoming().approvedByUid == request.auth.uid
+        && incoming().approvedByEmail == request.auth.token.email
+        && incoming().approvedAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/families/$(incoming().familyId));
+
+      allow update: if isValidId(memberId)
+        && isAuthorizedAdmin()
+        && isValidMember(incoming())
+        && incoming().familyId == existing().familyId
+        && incoming().sourceSubmissionId == existing().sourceSubmissionId
+        && incoming().approvedByUid == existing().approvedByUid
+        && incoming().approvedByEmail == existing().approvedByEmail
+        && incoming().approvedAt == existing().approvedAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'familyName',
+          'role',
+          'fullName',
+          'birthDate',
+          'phone',
+          'maritalStatus',
+          'marriageDate',
+          'congregation',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(memberId) && isAdminGeral();
+
+      match /history/{logId} {
+        allow get: if isValidId(memberId) && isValidId(logId) && isAuthorizedAdmin();
+        allow list: if isValidId(memberId) && isAuthorizedAdmin();
+        allow create: if isValidId(memberId)
+          && isValidId(logId)
+          && isAuthorizedAdmin()
+          && isValidHistoryEntry(incoming())
+          && incoming().actorUid == request.auth.uid
+          && incoming().actorEmail == request.auth.token.email
+          && incoming().createdAt == request.time
+          && existsAfter(/databases/$(database)/documents/members/$(memberId));
+        allow update, delete: if false;
+      }
+    }
+
+    // Administradores autorizados da Secretaria
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && ((isVerifiedEmail() && request.auth.uid == adminId) || isAuthorizedAdmin());
+      allow list: if isAuthorizedAdmin();
+
+      allow create: if isValidId(adminId)
+        && isAdminGeral()
+        && isValidAdmin(incoming())
+        && incoming().uid == adminId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidId(adminId)
+        && isAdminGeral()
+        && isValidAdmin(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'email',
+          'displayName',
+          'role',
+          'active',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(adminId) && isAdminGeral() && adminId != request.auth.uid;
+    }
+
+    // Configurações institucionais públicas (apenas nome da igreja e setor)
+    match /settings/{settingId} {
+      allow get: if settingId == 'church';
+      allow list: if false;
+
+      allow create, update: if settingId == 'church'
+        && isAuthorizedAdmin()
+        && isValidSettings(incoming())
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+
+      allow delete: if false;
+    }
+  }
+}

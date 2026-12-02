@@ -1,0 +1,488 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Rede de segurança global: nega tudo por padrão
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitivas globais de validação
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedEmail() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedEmail() && request.auth.token.email == 'joao.amor96@gmail.com';
+    }
+
+    function isRegisteredAdmin() {
+      return isVerifiedEmail()
+        && exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.active == true;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || isRegisteredAdmin();
+    }
+
+    function isAdminGeral() {
+      return isBootstrappedAdmin()
+        || (
+          isRegisteredAdmin()
+          && get(/databases/$(database)/documents/admins/$(request.auth.uid)).data.role == 'ADMIN_GERAL'
+        );
+    }
+
+    function isValidStatus(val) {
+      return val is string && val in ['PENDENTE', 'APROVADO', 'REJEITADO'];
+    }
+
+    function isValidMaritalStatus(val) {
+      return val is string && val in ['Solteiro(a)', 'Casado(a)'];
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // Validação de Família (create e update)
+    function isValidFamily(data) {
+      return data.keys().hasAll([
+          'primaryName',
+          'registrationType',
+          'submittedChildrenCount',
+          'status',
+          'lgpdConsent',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'primaryName',
+          'registrationType',
+          'submittedChildrenCount',
+          'status',
+          'lgpdConsent',
+          'rejectionReason',
+          'reviewedByUid',
+          'reviewedByEmail',
+          'reviewedAt',
+          'lastEditedByUid',
+          'lastEditedByEmail',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.primaryName is string && data.primaryName.size() >= 3 && data.primaryName.size() <= 140
+        && data.registrationType is string && data.registrationType in ['INDIVIDUAL', 'FAMILIAR']
+        && data.submittedChildrenCount is int && data.submittedChildrenCount >= 0 && data.submittedChildrenCount <= 10
+        && (data.registrationType != 'INDIVIDUAL' || data.submittedChildrenCount == 0)
+        && isValidStatus(data.status)
+        && data.lgpdConsent is bool && data.lgpdConsent == true
+        && isOptionalString(data, 'rejectionReason', 400)
+        && isOptionalString(data, 'reviewedByUid', 128)
+        && isOptionalString(data, 'reviewedByEmail', 160)
+        && isOptionalString(data, 'reviewedAt', 50)
+        && isOptionalString(data, 'lastEditedByUid', 128)
+        && isOptionalString(data, 'lastEditedByEmail', 160)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validação de Pessoa / Integrante (create e update)
+    function isValidMember(data) {
+      return data.keys().hasAll([
+          'familyId',
+          'familyRole',
+          'slotIndex',
+          'fullName',
+          'birthDate',
+          'normalizedNameDob',
+          'lgpdConsent',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'familyId',
+          'familyRole',
+          'slotIndex',
+          'fullName',
+          'birthDate',
+          'phone',
+          'normalizedPhone',
+          'normalizedNameDob',
+          'maritalStatus',
+          'marriageDate',
+          'lgpdConsent',
+          'status',
+          'rejectionReason',
+          'reviewedByUid',
+          'reviewedByEmail',
+          'reviewedAt',
+          'lastEditedByUid',
+          'lastEditedByEmail',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.familyId) && data.familyId.size() <= 80
+        && data.familyRole is string && data.familyRole in ['RESPONSAVEL', 'CONJUGE', 'FILHO']
+        && data.slotIndex is int && data.slotIndex >= 0 && data.slotIndex <= 11
+        && (
+          (data.familyRole == 'RESPONSAVEL' && data.slotIndex == 0)
+          || (data.familyRole == 'CONJUGE' && data.slotIndex == 1)
+          || (data.familyRole == 'FILHO' && data.slotIndex >= 2 && data.slotIndex <= 11)
+        )
+        && data.fullName is string && data.fullName.size() >= 3 && data.fullName.size() <= 140
+        && data.birthDate is string && data.birthDate.size() >= 4 && data.birthDate.size() <= 20
+        && isOptionalString(data, 'phone', 30)
+        && isOptionalString(data, 'normalizedPhone', 20)
+        && (
+          data.familyRole == 'FILHO'
+          || (
+            'phone' in data && data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 30
+            && 'normalizedPhone' in data && data.normalizedPhone is string && data.normalizedPhone.size() >= 8 && data.normalizedPhone.size() <= 20
+          )
+        )
+        && data.normalizedNameDob is string && data.normalizedNameDob.size() >= 5 && data.normalizedNameDob.size() <= 180
+        && (!('maritalStatus' in data) || isValidMaritalStatus(data.maritalStatus))
+        && isOptionalString(data, 'marriageDate', 20)
+        && (
+          !('marriageDate' in data)
+          || data.marriageDate == ''
+          || ('maritalStatus' in data && data.maritalStatus == 'Casado(a)')
+        )
+        && data.lgpdConsent is bool && data.lgpdConsent == true
+        && isValidStatus(data.status)
+        && isOptionalString(data, 'rejectionReason', 400)
+        && isOptionalString(data, 'reviewedByUid', 128)
+        && isOptionalString(data, 'reviewedByEmail', 160)
+        && isOptionalString(data, 'reviewedAt', 50)
+        && isOptionalString(data, 'lastEditedByUid', 128)
+        && isOptionalString(data, 'lastEditedByEmail', 160)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['action', 'summary', 'adminUid', 'adminEmail', 'createdAt'])
+        && data.keys().hasOnly(['action', 'summary', 'changedFields', 'adminUid', 'adminEmail', 'createdAt'])
+        && data.action is string && data.action in ['APROVACAO', 'REJEICAO', 'EDICAO', 'VINCULO_FAMILIAR']
+        && data.summary is string && data.summary.size() >= 3 && data.summary.size() <= 1000
+        && isOptionalString(data, 'changedFields', 400)
+        && data.adminUid is string && data.adminUid == request.auth.uid && data.adminUid.size() <= 128
+        && data.adminEmail is string && data.adminEmail.size() >= 3 && data.adminEmail.size() <= 160
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'active', 'createdByUid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'role', 'active', 'createdByUid', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 160
+        && data.displayName is string && data.displayName.size() >= 2 && data.displayName.size() <= 120
+        && data.role is string && data.role in ['SECRETARIO', 'ADMIN_GERAL']
+        && data.active is bool
+        && data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBrandingSetting(data) {
+      return data.keys().hasAll(['churchName', 'sectorName', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['churchName', 'sectorName', 'logoDataUrl', 'updatedByUid', 'updatedAt'])
+        && data.churchName is string && data.churchName.size() >= 3 && data.churchName.size() <= 160
+        && data.sectorName is string && data.sectorName.size() >= 2 && data.sectorName.size() <= 100
+        && isOptionalString(data, 'logoDataUrl', 450000)
+        && data.updatedByUid is string && data.updatedByUid == request.auth.uid && data.updatedByUid.size() <= 128
+        && data.updatedAt is timestamp;
+    }
+
+    // Validação preservada para cadastros legados (/registrations)
+    function isValidLegacyRegistration(data) {
+      return data.keys().hasAll([
+          'fullName', 'birthDate', 'phone', 'address', 'maritalStatus',
+          'churchJoinDate', 'department', 'lgpdConsent', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'fullName', 'birthDate', 'phone', 'address', 'maritalStatus',
+          'spouseName', 'childrenNames', 'churchJoinDate', 'department', 'notes',
+          'lgpdConsent', 'status', 'rejectionReason', 'reviewedByUid', 'reviewedByEmail',
+          'reviewedAt', 'lastEditedByUid', 'lastEditedByEmail', 'createdAt', 'updatedAt'
+        ])
+        && data.fullName is string && data.fullName.size() >= 3 && data.fullName.size() <= 140
+        && data.birthDate is string && data.birthDate.size() >= 4 && data.birthDate.size() <= 20
+        && data.phone is string && data.phone.size() >= 8 && data.phone.size() <= 30
+        && data.address is string && data.address.size() >= 5 && data.address.size() <= 300
+        && data.maritalStatus is string && data.maritalStatus in ['Solteiro(a)', 'Casado(a)', 'Viúvo(a)', 'Divorciado(a)', 'Outro']
+        && isOptionalString(data, 'spouseName', 140)
+        && isOptionalString(data, 'childrenNames', 500)
+        && data.churchJoinDate is string && data.churchJoinDate.size() >= 4 && data.churchJoinDate.size() <= 30
+        && data.department is string && data.department.size() >= 2 && data.department.size() <= 120
+        && isOptionalString(data, 'notes', 1000)
+        && data.lgpdConsent is bool && data.lgpdConsent == true
+        && isValidStatus(data.status)
+        && isOptionalString(data, 'rejectionReason', 400)
+        && isOptionalString(data, 'reviewedByUid', 128)
+        && isOptionalString(data, 'reviewedByEmail', 160)
+        && isOptionalString(data, 'reviewedAt', 50)
+        && isOptionalString(data, 'lastEditedByUid', 128)
+        && isOptionalString(data, 'lastEditedByEmail', 160)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Coleção de Famílias
+    match /families/{familyId} {
+      allow get: if isValidId(familyId) && isAdmin();
+      allow list: if isAdmin();
+
+      // Visitantes só podem criar famílias com status PENDENTE; admins podem criar durante incorporação explícita
+      allow create: if isValidId(familyId)
+        && familyId.size() <= 80
+        && isValidFamily(incoming())
+        && incoming().lgpdConsent == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().keys().hasOnly([
+              'primaryName',
+              'registrationType',
+              'submittedChildrenCount',
+              'status',
+              'lgpdConsent',
+              'createdAt',
+              'updatedAt'
+            ])
+            && incoming().status == 'PENDENTE'
+          )
+          || isAdmin()
+        );
+
+      // Somente administradores autorizados podem aprovar, rejeitar ou editar
+      allow update: if isValidFamily(incoming())
+        && isValidId(familyId)
+        && isAdmin()
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'primaryName',
+          'registrationType',
+          'submittedChildrenCount',
+          'status',
+          'rejectionReason',
+          'reviewedByUid',
+          'reviewedByEmail',
+          'reviewedAt',
+          'lastEditedByUid',
+          'lastEditedByEmail',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(familyId) && isAdmin();
+
+      match /auditLogs/{logId} {
+        allow get: if isValidId(familyId) && isValidId(logId) && isAdmin();
+        allow list: if isValidId(familyId) && isAdmin();
+        allow create: if isValidId(familyId)
+          && isValidId(logId)
+          && isAdmin()
+          && isValidAuditLog(incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/families/$(familyId));
+        allow update, delete: if false;
+      }
+    }
+
+    // Coleção de Pessoas (registros individuais vinculados à família via familyId)
+    match /members/{memberId} {
+      allow get: if isValidId(memberId) && isAdmin();
+      allow list: if isAdmin();
+
+      // Visitantes só criam integrantes com status PENDENTE, máximo de 10 filhos (slotIndex 0..11) e vinculados à família
+      allow create: if isValidId(memberId)
+        && isValidMember(incoming())
+        && incoming().lgpdConsent == true
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          exists(/databases/$(database)/documents/families/$(incoming().familyId))
+          || existsAfter(/databases/$(database)/documents/families/$(incoming().familyId))
+        )
+        && (
+          (
+            incoming().keys().hasOnly([
+              'familyId',
+              'familyRole',
+              'slotIndex',
+              'fullName',
+              'birthDate',
+              'phone',
+              'normalizedPhone',
+              'normalizedNameDob',
+              'maritalStatus',
+              'marriageDate',
+              'lgpdConsent',
+              'status',
+              'createdAt',
+              'updatedAt'
+            ])
+            && memberId == incoming().familyId + '_' + string(incoming().slotIndex)
+            && incoming().status == 'PENDENTE'
+            && (
+              incoming().familyRole == 'FILHO'
+              || (
+                'maritalStatus' in incoming()
+                && isValidMaritalStatus(incoming().maritalStatus)
+                && (incoming().familyRole != 'CONJUGE' || incoming().maritalStatus == 'Casado(a)')
+              )
+            )
+          )
+          || isAdmin()
+        );
+
+      // Somente administradores autorizados podem aprovar individualmente, rejeitar, editar ou vincular à família existente
+      allow update: if isValidMember(incoming())
+        && isValidId(memberId)
+        && isAdmin()
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/families/$(incoming().familyId))
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'familyId',
+          'familyRole',
+          'slotIndex',
+          'fullName',
+          'birthDate',
+          'phone',
+          'normalizedPhone',
+          'normalizedNameDob',
+          'maritalStatus',
+          'marriageDate',
+          'status',
+          'rejectionReason',
+          'reviewedByUid',
+          'reviewedByEmail',
+          'reviewedAt',
+          'lastEditedByUid',
+          'lastEditedByEmail',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(memberId) && isAdmin();
+
+      match /auditLogs/{logId} {
+        allow get: if isValidId(memberId) && isValidId(logId) && isAdmin();
+        allow list: if isValidId(memberId) && isAdmin();
+        allow create: if isValidId(memberId)
+          && isValidId(logId)
+          && isAdmin()
+          && isValidAuditLog(incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/members/$(memberId));
+        allow update, delete: if false;
+      }
+    }
+
+    // Coleção de administradores autorizados: somente ADMIN_GERAL / bootstrap pode gerenciar; ninguém pode se auto-promover
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isAdmin() || (isVerifiedEmail() && request.auth.uid == adminId));
+      allow list: if isAdmin();
+
+      allow create: if isValidId(adminId)
+        && isValidAdminUser(incoming())
+        && isAdminGeral()
+        && adminId != request.auth.uid
+        && incoming().uid == adminId
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidAdminUser(incoming())
+        && isValidId(adminId)
+        && isAdminGeral()
+        && adminId != request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'role',
+          'active',
+          'updatedAt'
+        ]);
+
+      allow delete: if isValidId(adminId) && isAdminGeral() && adminId != request.auth.uid;
+    }
+
+    // Configurações institucionais (identidade visual / logomarca)
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (settingId == 'branding' || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isValidId(settingId)
+        && settingId == 'branding'
+        && isValidBrandingSetting(incoming())
+        && isAdminGeral()
+        && incoming().updatedAt == request.time;
+
+      allow update: if isValidBrandingSetting(incoming())
+        && isValidId(settingId)
+        && settingId == 'branding'
+        && isAdminGeral()
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'churchName',
+          'sectorName',
+          'logoDataUrl',
+          'updatedByUid',
+          'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // Coleção legada preservada (/registrations): somente leitura/análise/edição administrativa (sem novos envios públicos)
+    match /registrations/{registrationId} {
+      allow get: if isValidId(registrationId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if false;
+      allow update: if isValidLegacyRegistration(incoming())
+        && isValidId(registrationId)
+        && isAdmin()
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(registrationId) && isAdmin();
+
+      match /auditLogs/{logId} {
+        allow get: if isValidId(registrationId) && isValidId(logId) && isAdmin();
+        allow list: if isValidId(registrationId) && isAdmin();
+        allow create: if isValidId(registrationId)
+          && isValidId(logId)
+          && isAdmin()
+          && isValidAuditLog(incoming())
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/registrations/$(registrationId));
+        allow update, delete: if false;
+      }
+    }
+  }
+}

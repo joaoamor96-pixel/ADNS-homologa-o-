@@ -1,0 +1,436 @@
+{
+  "entities": {
+    "SubmissionPerson": {
+      "title": "SubmissionPerson",
+      "description": "Dados de identificação de uma pessoa dentro de uma solicitação pública de cadastro.",
+      "type": "object",
+      "properties": {
+        "fullName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Nome completo."
+        },
+        "birthDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$",
+          "description": "Data de nascimento no formato YYYY-MM-DD."
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30,
+          "description": "Telefone ou WhatsApp."
+        }
+      },
+      "required": ["fullName", "birthDate", "phone"]
+    },
+    "SubmissionPrimaryPerson": {
+      "title": "SubmissionPrimaryPerson",
+      "description": "Dados do titular da solicitação de cadastro.",
+      "type": "object",
+      "properties": {
+        "fullName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "birthDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 30
+        },
+        "maritalStatus": {
+          "type": "string",
+          "enum": ["Solteiro(a)", "Casado(a)", "Viúvo(a)", "Divorciado(a)"]
+        },
+        "marriageDate": {
+          "type": "string",
+          "maxLength": 10
+        }
+      },
+      "required": ["fullName", "birthDate", "phone", "maritalStatus", "marriageDate"]
+    },
+    "RegistrationSubmission": {
+      "title": "RegistrationSubmission",
+      "description": "Solicitação pública de cadastro individual ou familiar enviada para conferência da Secretaria.",
+      "type": "object",
+      "properties": {
+        "protocolId": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 40
+        },
+        "status": {
+          "type": "string",
+          "enum": ["PENDENTE", "APROVADO", "REJEITADO"]
+        },
+        "congregation": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "primary": {
+          "type": "object",
+          "$ref": "SubmissionPrimaryPerson"
+        },
+        "hasSpouse": {
+          "type": "boolean"
+        },
+        "spouse": {
+          "type": "object",
+          "$ref": "SubmissionPerson"
+        },
+        "childrenCount": {
+          "type": "integer"
+        },
+        "children": {
+          "type": "array"
+        },
+        "lgpdConsent": {
+          "type": "boolean"
+        },
+        "rejectionReason": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "reviewedByEmail": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "reviewedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "submittedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "protocolId",
+        "status",
+        "congregation",
+        "primary",
+        "hasSpouse",
+        "childrenCount",
+        "children",
+        "lgpdConsent",
+        "submittedAt",
+        "updatedAt"
+      ]
+    },
+    "FamilyRecord": {
+      "title": "FamilyRecord",
+      "description": "Núcleo familiar aprovado pela Secretaria.",
+      "type": "object",
+      "properties": {
+        "familyName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "primaryMemberId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "spouseName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "marriageDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "childrenCount": {
+          "type": "integer"
+        },
+        "sourceSubmissionId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "familyName",
+        "primaryMemberId",
+        "spouseName",
+        "marriageDate",
+        "childrenCount",
+        "sourceSubmissionId",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "MemberRecord": {
+      "title": "MemberRecord",
+      "description": "Membro aprovado pela Secretaria vinculado a uma família.",
+      "type": "object",
+      "properties": {
+        "familyId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "familyName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["TITULAR", "CONJUGE", "FILHO"]
+        },
+        "fullName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "birthDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "phone": {
+          "type": "string",
+          "maxLength": 30
+        },
+        "maritalStatus": {
+          "type": "string",
+          "enum": ["", "Solteiro(a)", "Casado(a)", "Viúvo(a)", "Divorciado(a)"]
+        },
+        "marriageDate": {
+          "type": "string",
+          "maxLength": 10
+        },
+        "congregation": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "sourceSubmissionId": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "approvedByUid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "approvedByEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "approvedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "familyId",
+        "familyName",
+        "role",
+        "fullName",
+        "birthDate",
+        "phone",
+        "maritalStatus",
+        "marriageDate",
+        "congregation",
+        "sourceSubmissionId",
+        "approvedByUid",
+        "approvedByEmail",
+        "approvedAt",
+        "updatedAt"
+      ]
+    },
+    "HistoryLog": {
+      "title": "HistoryLog",
+      "description": "Registro imutável de auditoria para aprovações, rejeições e edições.",
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["APROVACAO", "REJEICAO", "EDICAO"]
+        },
+        "summary": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 400
+        },
+        "actorUid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "actorEmail": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["action", "summary", "actorUid", "actorEmail", "createdAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Usuário autorizado a operar a área administrativa da Secretaria.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "email": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["SECRETARIO", "ADMIN_GERAL"]
+        },
+        "active": {
+          "type": "boolean"
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "uid",
+        "email",
+        "displayName",
+        "role",
+        "active",
+        "createdByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChurchSettingsDoc": {
+      "title": "ChurchSettingsDoc",
+      "description": "Identificação institucional exibida no painel e no formulário público.",
+      "type": "object",
+      "properties": {
+        "churchName": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "sectorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100
+        },
+        "updatedByUid": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 128
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["churchName", "sectorName", "updatedByUid", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/submissions/{submissionId}": {
+      "schema": {
+        "$ref": "#/entities/RegistrationSubmission"
+      },
+      "description": "Envios públicos de cadastro (escrita anônima somente com status PENDENTE; leitura/atualização restrita a administradores autorizados)."
+    },
+    "/submissions/{submissionId}/history/{logId}": {
+      "schema": {
+        "$ref": "#/entities/HistoryLog"
+      },
+      "description": "Histórico imutável de aprovações, rejeições e edições da solicitação."
+    },
+    "/families/{familyId}": {
+      "schema": {
+        "$ref": "#/entities/FamilyRecord"
+      },
+      "description": "Núcleos familiares aprovados pela Secretaria."
+    },
+    "/members/{memberId}": {
+      "schema": {
+        "$ref": "#/entities/MemberRecord"
+      },
+      "description": "Membros aprovados pela Secretaria."
+    },
+    "/members/{memberId}/history/{logId}": {
+      "schema": {
+        "$ref": "#/entities/HistoryLog"
+      },
+      "description": "Histórico imutável de alterações em fichas de membros."
+    },
+    "/admins/{adminId}": {
+      "schema": {
+        "$ref": "#/entities/AdminUser"
+      },
+      "description": "Registro de administradores autorizados da Secretaria indexado pelo UID do Firebase Auth."
+    },
+    "/settings/{settingId}": {
+      "schema": {
+        "$ref": "#/entities/ChurchSettingsDoc"
+      },
+      "description": "Documento institucional público (church) com nome da igreja e setor."
+    }
+  }
+}

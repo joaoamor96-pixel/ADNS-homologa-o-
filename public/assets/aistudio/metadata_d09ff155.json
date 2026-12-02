@@ -1,0 +1,6 @@
+{
+  "name": "ADNS – Gestão da Igreja",
+  "description": "Sistema oficial de cadastro de membros e gestão da secretaria da Assembleia de Deus – Ministério de Taubaté – Setor ADNS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

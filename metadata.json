@@ -1,0 +1,6 @@
+{
+  "name": "ADNS – Homologação",
+  "description": "Ambiente independente de homologação para testes do sistema de gestão de igreja.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -19,6 +19,7 @@ import type {
   ChurchSettings,
 } from '../types/adns';
 import { formatDateTimeBr } from '../utils/dateUtils';
+import { formatAuditSummaryForDisplay } from '../utils/auditArchiveUtils';
 
 interface SettingsPageProps {
   settings: ChurchSettings;
@@ -470,7 +471,9 @@ export function SettingsPage({
                       {formatDateTimeBr(entry.createdAt)}
                     </span>
                   </div>
-                  <p className="text-zinc-300 leading-relaxed">{entry.summary}</p>
+                  <p className="text-zinc-300 leading-relaxed">
+                    {formatAuditSummaryForDisplay(entry.summary)}
+                  </p>
                   <p className="text-zinc-500">
                     Responsável: {entry.actorEmail} ({entry.actorRole})
                   </p>

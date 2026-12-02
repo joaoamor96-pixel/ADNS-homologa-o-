@@ -18,6 +18,8 @@ export type MaritalStatus =
 
 export type FamilyRole = 'TITULAR' | 'CONJUGE' | 'FILHO';
 
+export type TitularGender = 'MASCULINO' | 'FEMININO';
+
 export type AdminRole = 'SECRETARIO' | 'ADMIN_GERAL';
 
 export type AuditAction =
@@ -101,6 +103,7 @@ export interface RegistrationSubmission {
   reviewedAt?: string;
   congregation?: string;
   primary: SubmissionPersonInput & {
+    gender?: TitularGender;
     maritalStatus: MaritalStatus;
     marriageDate?: string;
   };

@@ -18,6 +18,7 @@ import type {
   HistoryEntry,
   MaritalStatus,
   MemberRecord,
+  TitularGender,
 } from '../types/adns';
 import {
   formatDateBr,
@@ -25,6 +26,12 @@ import {
   formatPhoneBr,
   normalizeDigits,
 } from '../utils/dateUtils';
+import {
+  buildOfficialFamilyName,
+  extractGenderFromFamilyName,
+  inferTitularGenderFromName,
+  resolveFamilyExpectedName,
+} from '../utils/familyNameUtils';
 
 interface MembersPageProps {
   members: MemberRecord[];
@@ -38,10 +45,17 @@ interface MembersPageProps {
       phone: string;
       role: FamilyRole;
       familyName: string;
+      titularGender?: TitularGender;
       maritalStatus?: MaritalStatus | '';
       marriageDate?: string;
       congregation?: string;
     },
+    familyMembers: MemberRecord[],
+  ) => Promise<void>;
+  onToggleFamilyGender: (
+    family: FamilyRecord,
+    familyMembers: MemberRecord[],
+    nextGender: TitularGender,
   ) => Promise<void>;
   onDeleteMember: (
     member: MemberRecord,
@@ -79,6 +93,7 @@ export function MembersPage({
   families,
   canDelete,
   onUpdateMember,
+  onToggleFamilyGender,
   onDeleteMember,
   onDeleteFamily,
 }: MembersPageProps) {
@@ -88,6 +103,7 @@ export function MembersPage({
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [togglingFamilyId, setTogglingFamilyId] = useState<string | null>(null);
   const [editError, setEditError] = useState<string | null>(null);
   const [history, setHistory] = useState<HistoryEntry[]>([]);
 
@@ -101,6 +117,7 @@ export function MembersPage({
     phone: string;
     role: FamilyRole;
     familyName: string;
+    titularGender: TitularGender;
     maritalStatus: MaritalStatus | '';
     marriageDate: string;
     congregation: string;
@@ -110,6 +127,7 @@ export function MembersPage({
     phone: '',
     role: 'TITULAR',
     familyName: '',
+    titularGender: 'MASCULINO',
     maritalStatus: '',
     marriageDate: '',
     congregation: '',
@@ -188,12 +206,21 @@ export function MembersPage({
   };
 
   const startEditing = (member: MemberRecord) => {
+    const detectedGender =
+      extractGenderFromFamilyName(member.familyName) ??
+      inferTitularGenderFromName(member.fullName);
+    const initialFamilyName =
+      member.role === 'TITULAR'
+        ? buildOfficialFamilyName(member.fullName, detectedGender)
+        : member.familyName;
+
     setFormState({
       fullName: member.fullName,
       birthDate: member.birthDate,
       phone: member.phone,
       role: member.role,
-      familyName: member.familyName,
+      familyName: initialFamilyName,
+      titularGender: detectedGender,
       maritalStatus: member.maritalStatus ?? '',
       marriageDate: member.marriageDate ?? '',
       congregation: member.congregation ?? '',
@@ -220,18 +247,29 @@ export function MembersPage({
       return;
     }
 
+    const isTitularEdit =
+      selectedMember.role === 'TITULAR' || formState.role === 'TITULAR';
+    const computedFamilyName = isTitularEdit
+      ? buildOfficialFamilyName(formState.fullName, formState.titularGender)
+      : formState.familyName.trim();
+
     setIsSaving(true);
     try {
-      await onUpdateMember(selectedMember, {
-        fullName: formState.fullName.trim(),
-        birthDate: formState.birthDate,
-        phone: formState.phone.trim(),
-        role: formState.role,
-        familyName: formState.familyName.trim(),
-        maritalStatus: formState.maritalStatus,
-        marriageDate: formState.marriageDate,
-        congregation: formState.congregation.trim(),
-      });
+      await onUpdateMember(
+        selectedMember,
+        {
+          fullName: formState.fullName.trim(),
+          birthDate: formState.birthDate,
+          phone: formState.phone.trim(),
+          role: formState.role,
+          familyName: computedFamilyName,
+          titularGender: isTitularEdit ? formState.titularGender : undefined,
+          maritalStatus: formState.maritalStatus,
+          marriageDate: formState.marriageDate,
+          congregation: formState.congregation.trim(),
+        },
+        selectedFamilyMembers,
+      );
       setIsEditing(false);
     } catch {
       setEditError('Não foi possível salvar as alterações da ficha.');
@@ -510,78 +548,111 @@ export function MembersPage({
             </div>
           ) : (
             <ul className="divide-y divide-white/10">
-              {familyGroups.map(({ family, members: famMembers, primaryName }) => (
-                <li
-                  key={family.id}
-                  className="p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 hover:bg-white/[0.02] transition-colors"
-                >
-                  <div className="space-y-1.5 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 font-tabular">
-                      <span className="text-[#D4AF37] font-semibold">
-                        {famMembers.length}{' '}
-                        {famMembers.length === 1 ? 'integrante' : 'integrantes'}
-                      </span>
-                      {family.marriageDate && (
-                        <>
-                          <span aria-hidden="true">·</span>
-                          <span>Casamento: {formatDateBr(family.marriageDate)}</span>
-                        </>
+              {familyGroups.map(({ family, members: famMembers, primaryName }) => {
+                const { titular, gender } = resolveFamilyExpectedName(
+                  family,
+                  famMembers,
+                );
+                const nextGender: TitularGender =
+                  gender === 'MASCULINO' ? 'FEMININO' : 'MASCULINO';
+                return (
+                  <li
+                    key={family.id}
+                    className="p-5 flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 hover:bg-white/[0.02] transition-colors"
+                  >
+                    <div className="space-y-1.5 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400 font-tabular">
+                        <span className="text-[#D4AF37] font-semibold">
+                          {famMembers.length}{' '}
+                          {famMembers.length === 1 ? 'integrante' : 'integrantes'}
+                        </span>
+                        {family.marriageDate && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>Casamento: {formatDateBr(family.marriageDate)}</span>
+                          </>
+                        )}
+                      </div>
+                      <h2 className="text-base font-bold text-white truncate">
+                        {family.familyName}
+                      </h2>
+                      <p className="text-xs text-zinc-300">
+                        Titular: <strong className="text-white">{primaryName}</strong>
+                        {family.spouseName ? ` · Cônjuge: ${family.spouseName}` : ''}
+                      </p>
+                      {famMembers.length > 0 && (
+                        <div className="flex flex-wrap gap-x-3 gap-y-1 pt-1 text-xs text-zinc-400">
+                          {famMembers.map((fm) => (
+                            <button
+                              key={fm.id}
+                              type="button"
+                              onClick={() => openMemberModal(fm)}
+                              className="hover:text-[#D4AF37] underline-offset-2 hover:underline cursor-pointer"
+                            >
+                              {fm.fullName} ({ROLE_LABELS[fm.role]})
+                            </button>
+                          ))}
+                        </div>
                       )}
                     </div>
-                    <h2 className="text-base font-bold text-white truncate">
-                      {family.familyName}
-                    </h2>
-                    <p className="text-xs text-zinc-300">
-                      Titular: <strong className="text-white">{primaryName}</strong>
-                      {family.spouseName ? ` · Cônjuge: ${family.spouseName}` : ''}
-                    </p>
-                    {famMembers.length > 0 && (
-                      <div className="flex flex-wrap gap-x-3 gap-y-1 pt-1 text-xs text-zinc-400">
-                        {famMembers.map((fm) => (
-                          <button
-                            key={fm.id}
-                            type="button"
-                            onClick={() => openMemberModal(fm)}
-                            className="hover:text-[#D4AF37] underline-offset-2 hover:underline cursor-pointer"
-                          >
-                            {fm.fullName} ({ROLE_LABELS[fm.role]})
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
 
-                  <div className="flex flex-wrap items-center gap-2.5 shrink-0">
-                    {famMembers[0] && (
-                      <button
-                        type="button"
-                        onClick={() => openMemberModal(famMembers[0])}
-                        className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-white/15 hover:border-[#D4AF37]/60 text-xs font-semibold text-white cursor-pointer"
-                      >
-                        <Eye className="w-3.5 h-3.5 text-[#D4AF37]" />
-                        Abrir ficha
-                      </button>
-                    )}
-                    {canDelete && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setDeleteError(null);
-                          setDeleteTarget({
-                            kind: 'FAMILY',
-                            family,
-                            familyMembers: famMembers,
-                          });
-                        }}
-                        className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-[#B91C1C]/55 text-[#F87171] hover:bg-[#B91C1C]/15 text-xs font-semibold cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                        Excluir família
-                      </button>
-                    )}
-                  </div>
-                </li>
-              ))}
+                    <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                      {titular && (
+                        <button
+                          type="button"
+                          disabled={togglingFamilyId === family.id}
+                          onClick={async () => {
+                            setTogglingFamilyId(family.id);
+                            try {
+                              await onToggleFamilyGender(
+                                family,
+                                famMembers,
+                                nextGender,
+                              );
+                            } finally {
+                              setTogglingFamilyId(null);
+                            }
+                          }}
+                          className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-2 rounded-lg border border-white/15 hover:border-[#D4AF37]/60 disabled:opacity-50 text-xs font-semibold text-zinc-200 hover:text-white cursor-pointer"
+                        >
+                          {togglingFamilyId === family.id
+                            ? 'Ajustando...'
+                            : nextGender === 'FEMININO'
+                              ? 'Usar irmã'
+                              : 'Usar irmão'}
+                        </button>
+                      )}
+                      {famMembers[0] && (
+                        <button
+                          type="button"
+                          onClick={() => openMemberModal(famMembers[0])}
+                          className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-white/15 hover:border-[#D4AF37]/60 text-xs font-semibold text-white cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-[#D4AF37]" />
+                          Abrir ficha
+                        </button>
+                      )}
+                      {canDelete && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setDeleteError(null);
+                            setDeleteTarget({
+                              kind: 'FAMILY',
+                              family,
+                              familyMembers: famMembers,
+                            });
+                          }}
+                          className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-[#B91C1C]/55 text-[#F87171] hover:bg-[#B91C1C]/15 text-xs font-semibold cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          Excluir família
+                        </button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </section>
@@ -646,9 +717,21 @@ export function MembersPage({
                     <input
                       type="text"
                       value={formState.fullName}
-                      onChange={(e) =>
-                        setFormState((p) => ({ ...p, fullName: e.target.value }))
-                      }
+                      onChange={(e) => {
+                        const nextName = e.target.value;
+                        setFormState((p) => {
+                          const isTitular =
+                            selectedMember?.role === 'TITULAR' ||
+                            p.role === 'TITULAR';
+                          return {
+                            ...p,
+                            fullName: nextName,
+                            familyName: isTitular
+                              ? buildOfficialFamilyName(nextName, p.titularGender)
+                              : p.familyName,
+                          };
+                        });
+                      }}
                       className="w-full min-h-[44px] px-3 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
@@ -687,12 +770,24 @@ export function MembersPage({
                     </label>
                     <select
                       value={formState.role}
-                      onChange={(e) =>
-                        setFormState((p) => ({
-                          ...p,
-                          role: e.target.value as FamilyRole,
-                        }))
-                      }
+                      onChange={(e) => {
+                        const nextRole = e.target.value as FamilyRole;
+                        setFormState((p) => {
+                          const isTitular =
+                            selectedMember?.role === 'TITULAR' ||
+                            nextRole === 'TITULAR';
+                          return {
+                            ...p,
+                            role: nextRole,
+                            familyName: isTitular
+                              ? buildOfficialFamilyName(
+                                  p.fullName,
+                                  p.titularGender,
+                                )
+                              : selectedMember?.familyName || p.familyName,
+                          };
+                        });
+                      }}
                       className="w-full min-h-[44px] px-3 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
                     >
                       <option value="TITULAR">Titular</option>
@@ -700,18 +795,53 @@ export function MembersPage({
                       <option value="FILHO">Filho(a)</option>
                     </select>
                   </div>
-                  <div>
+
+                  {(selectedMember.role === 'TITULAR' ||
+                    formState.role === 'TITULAR') && (
+                    <div>
+                      <label className="block text-xs text-zinc-400 mb-1">
+                        Tratamento na família *
+                      </label>
+                      <select
+                        value={formState.titularGender}
+                        onChange={(e) => {
+                          const nextGender = e.target.value as TitularGender;
+                          setFormState((p) => ({
+                            ...p,
+                            titularGender: nextGender,
+                            familyName: buildOfficialFamilyName(
+                              p.fullName,
+                              nextGender,
+                            ),
+                          }));
+                        }}
+                        className="w-full min-h-[44px] px-3 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                      >
+                        <option value="MASCULINO">Irmão (Masculino)</option>
+                        <option value="FEMININO">Irmã (Feminino)</option>
+                      </select>
+                    </div>
+                  )}
+
+                  <div className="sm:col-span-2">
                     <label className="block text-xs text-zinc-400 mb-1">
-                      Família
+                      Nome automático da família
                     </label>
-                    <input
-                      type="text"
-                      value={formState.familyName}
-                      onChange={(e) =>
-                        setFormState((p) => ({ ...p, familyName: e.target.value }))
-                      }
-                      className="w-full min-h-[44px] px-3 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
-                    />
+                    <div className="w-full min-h-[44px] px-3 py-2.5 text-sm font-semibold text-[#D4AF37] bg-[#0A0A0D] border border-white/10 rounded-lg flex items-center">
+                      {selectedMember.role === 'TITULAR' ||
+                      formState.role === 'TITULAR'
+                        ? buildOfficialFamilyName(
+                            formState.fullName,
+                            formState.titularGender,
+                          )
+                        : formState.familyName}
+                    </div>
+                    <p className="text-[11px] text-zinc-500 mt-1">
+                      {selectedMember.role === 'TITULAR' ||
+                      formState.role === 'TITULAR'
+                        ? 'Atualizado automaticamente com o nome completo e tratamento do titular para toda a família.'
+                        : 'Definido automaticamente pelo titular da família.'}
+                    </p>
                   </div>
                   <div>
                     <label className="block text-xs text-zinc-400 mb-1">

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   Check,
@@ -23,6 +23,7 @@ import { WeddingAnniversariesPage } from './pages/WeddingAnniversariesPage';
 import {
   addAuthorizedAdmin,
   approveSubmission,
+  archiveDashboardApprovals,
   checkAdminAuthorization,
   deleteFamilyWithMembers,
   deleteIndividualMember,
@@ -38,7 +39,9 @@ import {
   subscribeFamilies,
   subscribeMembers,
   subscribeSubmissions,
+  syncExistingFamilyNames,
   toggleAdminActive,
+  updateFamilyGenderTitle,
   updateMemberRecord,
   updatePendingSubmission,
 } from './services/adnsService';
@@ -91,9 +94,12 @@ export default function App() {
 
   const [families, setFamilies] = useState<FamilyRecord[]>([]);
   const [members, setMembers] = useState<MemberRecord[]>([]);
+  const [familiesLoaded, setFamiliesLoaded] = useState(false);
+  const [membersLoaded, setMembersLoaded] = useState(false);
   const [submissions, setSubmissions] = useState<RegistrationSubmission[]>([]);
   const [admins, setAdmins] = useState<AdminUser[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const syncedLegacyFamiliesRef = useRef(false);
 
   const [settings, setSettings] = useState<ChurchSettings>({
     churchName: 'Assembleia de Deus – Ministério de Taubaté',
@@ -150,6 +156,9 @@ export default function App() {
     if (!authReady || !adminProfile) {
       setFamilies([]);
       setMembers([]);
+      setFamiliesLoaded(false);
+      setMembersLoaded(false);
+      syncedLegacyFamiliesRef.current = false;
       setSubmissions([]);
       setAdmins([]);
       setAuditLogs([]);
@@ -157,8 +166,14 @@ export default function App() {
     }
 
     const unsubSubmissions = subscribeSubmissions(setSubmissions);
-    const unsubFamilies = subscribeFamilies(setFamilies);
-    const unsubMembers = subscribeMembers(setMembers);
+    const unsubFamilies = subscribeFamilies((items) => {
+      setFamilies(items);
+      setFamiliesLoaded(true);
+    });
+    const unsubMembers = subscribeMembers((items) => {
+      setMembers(items);
+      setMembersLoaded(true);
+    });
     const unsubAdmins = subscribeAdmins(setAdmins);
     const unsubAuditLogs = subscribeAuditLogs(setAuditLogs);
     const unsubSettings = subscribeChurchSettings((partial) => {
@@ -178,6 +193,31 @@ export default function App() {
       unsubSettings();
     };
   }, [authReady, adminProfile]);
+
+  useEffect(() => {
+    if (
+      !authReady ||
+      !adminProfile ||
+      !familiesLoaded ||
+      !membersLoaded ||
+      syncedLegacyFamiliesRef.current
+    ) {
+      return;
+    }
+
+    syncedLegacyFamiliesRef.current = true;
+    void syncExistingFamilyNames(families, members, adminProfile)
+      .then((count) => {
+        if (count > 0) {
+          showToast(
+            `${count} ${count === 1 ? 'família padronizada' : 'famílias padronizadas'} com o nome completo do titular.`,
+          );
+        }
+      })
+      .catch((err) => {
+        console.error('Erro ao padronizar nomes de famílias existentes:', err);
+      });
+  }, [authReady, adminProfile, familiesLoaded, membersLoaded, families, members]);
 
   const showToast = (msg: string) => {
     setToastMsg(msg);
@@ -248,6 +288,27 @@ export default function App() {
     }
   };
 
+  const activeFamilyIds = useMemo(
+    () => new Set(families.map((f) => f.id)),
+    [families],
+  );
+
+  const activeMembers = useMemo(() => {
+    if (!familiesLoaded || !membersLoaded) return members;
+    return members.filter((m) => activeFamilyIds.has(m.familyId));
+  }, [familiesLoaded, membersLoaded, members, activeFamilyIds]);
+
+  const activeSourceSubmissionIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const fam of families) {
+      if (fam.sourceSubmissionId) ids.add(fam.sourceSubmissionId);
+    }
+    for (const mem of activeMembers) {
+      if (mem.sourceSubmissionId) ids.add(mem.sourceSubmissionId);
+    }
+    return ids;
+  }, [families, activeMembers]);
+
   const pendingCount = useMemo(
     () => submissions.filter((s) => s.status === 'PENDENTE').length,
     [submissions],
@@ -260,8 +321,8 @@ export default function App() {
       if (!fam.marriageDate) continue;
       const parts = parseIsoDateParts(fam.marriageDate);
       if (!parts) continue;
-      const primary = members.find((m) => m.id === fam.primaryMemberId);
-      const spouseMember = members.find(
+      const primary = activeMembers.find((m) => m.id === fam.primaryMemberId);
+      const spouseMember = activeMembers.find(
         (m) => m.familyId === fam.id && m.role === 'CONJUGE',
       );
       const partnerOne = primary?.fullName || fam.familyName;
@@ -281,7 +342,7 @@ export default function App() {
     }
 
     return list;
-  }, [families, members]);
+  }, [families, activeMembers]);
 
   // 1. Formulário Público: sempre acessível sem login
   if (appMode === 'public_form') {
@@ -488,20 +549,29 @@ export default function App() {
         <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 space-y-6">
           {activeSection === 'dashboard' && (
             <DashboardPage
-              members={members}
+              members={activeMembers}
               families={families}
               submissions={submissions}
+              auditLogs={auditLogs}
               coupleAnniversaries={coupleAnniversaries}
+              canManageCleanup={adminProfile.role === 'ADMIN_GERAL'}
               onNavigate={handleSelectSection}
+              onArchiveApprovals={async (targets, mode) => {
+                await archiveDashboardApprovals(targets, mode, adminProfile);
+                showToast(
+                  `${targets.length} ${targets.length === 1 ? 'registro histórico arquivado' : 'registros históricos arquivados'} da exibição do Dashboard.`,
+                );
+              }}
             />
           )}
 
           {activeSection === 'submissions' && (
             <SubmissionsPage
               submissions={submissions}
+              activeSourceSubmissionIds={activeSourceSubmissionIds}
               canDelete={adminProfile.role === 'ADMIN_GERAL'}
-              onApprove={async (sub) => {
-                await approveSubmission(sub, adminProfile);
+              onApprove={async (sub, gender) => {
+                await approveSubmission(sub, adminProfile, gender);
                 showToast(`Cadastro de ${sub.primary.fullName} aprovado no Firestore.`);
               }}
               onReject={async (sub, reason) => {
@@ -521,12 +591,21 @@ export default function App() {
 
           {activeSection === 'members' && (
             <MembersPage
-              members={members}
+              members={activeMembers}
               families={families}
               canDelete={adminProfile.role === 'ADMIN_GERAL'}
-              onUpdateMember={async (member, updates) => {
-                await updateMemberRecord(member, updates, adminProfile);
+              onUpdateMember={async (member, updates, famMembers) => {
+                await updateMemberRecord(member, updates, adminProfile, famMembers);
                 showToast(`Ficha de ${updates.fullName} atualizada no Firestore.`);
+              }}
+              onToggleFamilyGender={async (family, famMembers, nextGender) => {
+                await updateFamilyGenderTitle(
+                  family,
+                  famMembers,
+                  nextGender,
+                  adminProfile,
+                );
+                showToast('Nome da família atualizado preservando todos os vínculos.');
               }}
               onDeleteMember={async (member, famMembers) => {
                 await deleteIndividualMember(member, famMembers, adminProfile);
@@ -539,7 +618,7 @@ export default function App() {
             />
           )}
 
-          {activeSection === 'birthdays' && <BirthdaysPage members={members} />}
+          {activeSection === 'birthdays' && <BirthdaysPage members={activeMembers} />}
 
           {activeSection === 'anniversaries' && (
             <WeddingAnniversariesPage couples={coupleAnniversaries} />

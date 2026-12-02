@@ -15,6 +15,7 @@ import type {
   MaritalStatus,
   RegistrationSubmission,
   SubmissionPersonInput,
+  TitularGender,
 } from '../types/adns';
 import { formatPhoneBr, normalizeDigits } from '../utils/dateUtils';
 
@@ -48,6 +49,7 @@ export function PublicRegistrationPage({
   onReturnToSecretariat,
 }: PublicRegistrationPageProps) {
   const [fullName, setFullName] = useState('');
+  const [gender, setGender] = useState<TitularGender | ''>('');
   const [birthDate, setBirthDate] = useState('');
   const [phone, setPhone] = useState('');
   const [maritalStatus, setMaritalStatus] = useState<MaritalStatus>('Solteiro(a)');
@@ -85,6 +87,7 @@ export function PublicRegistrationPage({
 
   const resetForm = () => {
     setFullName('');
+    setGender('');
     setBirthDate('');
     setPhone('');
     setMaritalStatus('Solteiro(a)');
@@ -104,6 +107,10 @@ export function PublicRegistrationPage({
 
     if (fullName.trim().length < 3) {
       setErrorMsg('Informe o nome completo do titular (mínimo 3 caracteres).');
+      return;
+    }
+    if (!gender) {
+      setErrorMsg('Selecione o sexo (Masculino ou Feminino) do titular.');
       return;
     }
     if (!birthDate) {
@@ -148,6 +155,7 @@ export function PublicRegistrationPage({
         congregation: congregation.trim() || undefined,
         primary: {
           fullName: fullName.trim(),
+          gender,
           birthDate,
           phone: phone.trim(),
           maritalStatus,
@@ -309,6 +317,26 @@ export function PublicRegistrationPage({
                     placeholder="Digite seu nome completo"
                     className="w-full min-h-[48px] px-3.5 py-2.5 text-base text-white placeholder:text-zinc-500 bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
                   />
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="pub-gender"
+                    className="block text-sm font-medium text-zinc-200 mb-1.5"
+                  >
+                    Sexo / Tratamento *
+                  </label>
+                  <select
+                    id="pub-gender"
+                    required
+                    value={gender}
+                    onChange={(e) => setGender(e.target.value as TitularGender | '')}
+                    className="w-full min-h-[48px] px-3.5 py-2.5 text-base text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                  >
+                    <option value="">Selecione...</option>
+                    <option value="MASCULINO">Masculino (Irmão)</option>
+                    <option value="FEMININO">Feminino (Irmã)</option>
+                  </select>
                 </div>
 
                 <div>

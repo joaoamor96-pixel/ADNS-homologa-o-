@@ -39,7 +39,22 @@ import type {
   MemberRecord,
   RegistrationSubmission,
   SubmissionPersonInput,
+  TitularGender,
 } from '../types/adns';
+import {
+  buildOfficialFamilyName,
+  extractGenderFromFamilyName,
+  inferTitularGenderFromName,
+  normalizeFullName,
+  resolveFamilyExpectedName,
+  resolveSubmissionGender,
+} from '../utils/familyNameUtils';
+import {
+  ARCHIVE_ALL_MARKER,
+  ARCHIVE_BULK_TARGET_ID,
+  ARCHIVE_ITEM_MARKER,
+  type DashboardArchiveMode,
+} from '../utils/auditArchiveUtils';
 
 function toIsoString(val: unknown): string {
   if (val instanceof Timestamp) {
@@ -54,19 +69,17 @@ function makeShortId(prefix: string): string {
   return `${prefix}_${Date.now()}_${rand}`;
 }
 
-function makeSubmissionProtocolId(): string {
+function makeSubmissionProtocolId(gender?: TitularGender): string {
   const now = new Date();
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   const rand = Math.random().toString(36).slice(2, 7).toUpperCase();
+  if (gender === 'FEMININO' || gender === 'MASCULINO') {
+    const code = gender === 'FEMININO' ? 'F' : 'M';
+    return `SOL_${y}${m}${d}_${code}_${rand}`;
+  }
   return `SOL_${y}${m}${d}_${rand}`;
-}
-
-function buildFamilySurnameLabel(fullName: string): string {
-  const parts = fullName.trim().split(/\s+/);
-  const last = parts[parts.length - 1] || fullName.trim();
-  return `Família ${last}`;
 }
 
 function buildAuditDocPayload(
@@ -191,7 +204,10 @@ export async function submitPublicRegistration(
     'id' | 'protocolId' | 'submittedAt' | 'status'
   >,
 ): Promise<string> {
-  const protocolId = makeSubmissionProtocolId();
+  const resolvedGender =
+    payload.primary.gender ??
+    inferTitularGenderFromName(payload.primary.fullName);
+  const protocolId = makeSubmissionProtocolId(resolvedGender);
   const path = `submissions/${protocolId}`;
 
   const cleanSpouse = payload.spouse
@@ -530,7 +546,7 @@ export function subscribeAuditLogs(
   const q = query(
     collection(db, path),
     orderBy('createdAt', 'desc'),
-    limit(80),
+    limit(300),
   );
   return onSnapshot(
     q,
@@ -576,11 +592,16 @@ export function subscribeAuditLogs(
 export async function approveSubmission(
   submission: RegistrationSubmission,
   admin: AuthenticatedAdminProfile,
+  genderOverride?: TitularGender,
 ): Promise<void> {
   const batch = writeBatch(db);
   const familyId = makeShortId('fam');
   const primaryId = makeShortId('mem0');
-  const familyName = buildFamilySurnameLabel(submission.primary.fullName);
+  const resolvedGender = genderOverride ?? resolveSubmissionGender(submission);
+  const familyName = buildOfficialFamilyName(
+    submission.primary.fullName,
+    resolvedGender,
+  );
   const congregation = (submission.congregation ?? '').trim().slice(0, 120);
   const marriageDate = (submission.primary.marriageDate ?? '').trim().slice(0, 10);
 
@@ -817,16 +838,35 @@ export async function updateMemberRecord(
     phone: string;
     role: FamilyRole;
     familyName: string;
+    titularGender?: TitularGender;
     maritalStatus?: MaritalStatus | '';
     marriageDate?: string;
     congregation?: string;
   },
   admin: AuthenticatedAdminProfile,
+  familyMembers: MemberRecord[] = [],
 ): Promise<void> {
+  const cleanFullName = normalizeFullName(updates.fullName).slice(0, 120);
   const cleanMarriageDate =
     updates.maritalStatus === 'Casado(a)' && updates.marriageDate
       ? updates.marriageDate.trim().slice(0, 10)
       : '';
+
+  const isTitularUpdate =
+    member.role === 'TITULAR' || updates.role === 'TITULAR';
+
+  let nextFamilyName: string;
+  if (isTitularUpdate) {
+    const resolvedGender =
+      updates.titularGender ??
+      extractGenderFromFamilyName(updates.familyName) ??
+      extractGenderFromFamilyName(member.familyName) ??
+      inferTitularGenderFromName(cleanFullName);
+    nextFamilyName = buildOfficialFamilyName(cleanFullName, resolvedGender);
+  } else {
+    nextFamilyName =
+      normalizeFullName(updates.familyName).slice(0, 120) || member.familyName;
+  }
 
   const isPartner =
     member.role === 'TITULAR' ||
@@ -834,22 +874,31 @@ export async function updateMemberRecord(
     updates.role === 'TITULAR' ||
     updates.role === 'CONJUGE';
 
+  const siblingMembers = familyMembers.filter(
+    (m) => m.id !== member.id && m.familyId === member.familyId,
+  );
+
   const memberRef = doc(db, 'members', member.id);
   const familyRef = member.familyId ? doc(db, 'families', member.familyId) : null;
   const logId = makeShortId('log');
   const logRef = doc(db, 'members', member.id, 'history', logId);
   const auditRef = doc(db, 'auditLogs', makeShortId('aud'));
-  const editSummary = `Ficha de ${updates.fullName.trim()} atualizada pela Secretaria.`;
+  const familyRenamed = nextFamilyName !== member.familyName;
+  const editSummary = familyRenamed
+    ? `Ficha de ${cleanFullName} atualizada pela Secretaria; família padronizada para ${nextFamilyName}.`
+    : `Ficha de ${cleanFullName} atualizada pela Secretaria.`;
 
   try {
     await runTransaction(db, async (tx) => {
-      const familySnap =
-        isPartner && familyRef ? await tx.get(familyRef) : null;
+      const familySnap = familyRef ? await tx.get(familyRef) : null;
+      const siblingSnaps = await Promise.all(
+        siblingMembers.map((sib) => tx.get(doc(db, 'members', sib.id))),
+      );
 
       tx.update(memberRef, {
-        familyName: updates.familyName.trim().slice(0, 120),
+        familyName: nextFamilyName,
         role: updates.role,
-        fullName: updates.fullName.trim().slice(0, 120),
+        fullName: cleanFullName,
         birthDate: updates.birthDate.trim().slice(0, 10),
         phone: updates.phone.trim().slice(0, 30),
         maritalStatus: updates.maritalStatus ?? '',
@@ -859,16 +908,48 @@ export async function updateMemberRecord(
       });
 
       if (familySnap && familySnap.exists() && familyRef) {
-        const currentFamilyMarriageDate =
-          typeof familySnap.data().marriageDate === 'string'
-            ? familySnap.data().marriageDate
-            : '';
+        const famData = familySnap.data();
+        const familyPatch: Record<string, unknown> = {};
+
+        if (famData.familyName !== nextFamilyName) {
+          familyPatch.familyName = nextFamilyName;
+        }
+
+        if (isPartner) {
+          const currentFamilyMarriageDate =
+            typeof famData.marriageDate === 'string' ? famData.marriageDate : '';
+          if (
+            cleanMarriageDate !== (member.marriageDate ?? '') ||
+            currentFamilyMarriageDate !== cleanMarriageDate
+          ) {
+            familyPatch.marriageDate = cleanMarriageDate;
+          }
+        }
+
         if (
-          cleanMarriageDate !== (member.marriageDate ?? '') ||
-          currentFamilyMarriageDate !== cleanMarriageDate
+          member.role === 'CONJUGE' &&
+          updates.role === 'CONJUGE' &&
+          cleanFullName !== normalizeFullName(member.fullName)
         ) {
+          familyPatch.spouseName = cleanFullName;
+        }
+
+        if (member.role !== 'TITULAR' && updates.role === 'TITULAR') {
+          familyPatch.primaryMemberId = member.id;
+        }
+
+        if (Object.keys(familyPatch).length > 0) {
           tx.update(familyRef, {
-            marriageDate: cleanMarriageDate,
+            ...familyPatch,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      for (const sibSnap of siblingSnaps) {
+        if (sibSnap.exists() && sibSnap.data().familyName !== nextFamilyName) {
+          tx.update(sibSnap.ref, {
+            familyName: nextFamilyName,
             updatedAt: serverTimestamp(),
           });
         }
@@ -889,7 +970,7 @@ export async function updateMemberRecord(
             action: 'EDICAO',
             targetType: 'MEMBER',
             targetId: member.id,
-            targetLabel: updates.fullName.trim(),
+            targetLabel: cleanFullName,
             summary: editSummary,
           },
           admin,
@@ -898,6 +979,191 @@ export async function updateMemberRecord(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `members/${member.id}`);
+  }
+}
+
+export async function updateFamilyGenderTitle(
+  family: FamilyRecord,
+  familyMembers: MemberRecord[],
+  nextGender: TitularGender,
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  const { titular } = resolveFamilyExpectedName(family, familyMembers);
+  if (!titular) return;
+
+  const nextFamilyName = buildOfficialFamilyName(titular.fullName, nextGender);
+  const membersToUpdate = familyMembers.filter(
+    (m) => m.familyName !== nextFamilyName,
+  );
+  if (family.familyName === nextFamilyName && membersToUpdate.length === 0) {
+    return;
+  }
+
+  const batch = writeBatch(db);
+  if (family.familyName !== nextFamilyName) {
+    batch.update(doc(db, 'families', family.id), {
+      familyName: nextFamilyName,
+      updatedAt: serverTimestamp(),
+    });
+  }
+  for (const m of membersToUpdate) {
+    batch.update(doc(db, 'members', m.id), {
+      familyName: nextFamilyName,
+      updatedAt: serverTimestamp(),
+    });
+  }
+
+  addAuditLogToBatch(
+    batch,
+    {
+      action: 'EDICAO',
+      targetType: 'FAMILY',
+      targetId: family.id,
+      targetLabel: nextFamilyName,
+      summary: `Tratamento da família ajustado de "${family.familyName}" para "${nextFamilyName}" preservando todos os vínculos.`,
+    },
+    admin,
+  );
+
+  try {
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `families/${family.id}`);
+  }
+}
+
+export async function syncExistingFamilyNames(
+  families: FamilyRecord[],
+  members: MemberRecord[],
+  admin: AuthenticatedAdminProfile,
+): Promise<number> {
+  type PendingOp = (batch: WriteBatch) => void;
+  const ops: PendingOp[] = [];
+  let updatedFamiliesCount = 0;
+
+  for (const family of families) {
+    const famMembers = members.filter((m) => m.familyId === family.id);
+    const { titular, expectedFamilyName } = resolveFamilyExpectedName(
+      family,
+      famMembers,
+    );
+    if (!titular || !expectedFamilyName) continue;
+
+    const familyNeedsUpdate = family.familyName !== expectedFamilyName;
+    const membersNeedingUpdate = famMembers.filter(
+      (m) => m.familyName !== expectedFamilyName,
+    );
+
+    if (!familyNeedsUpdate && membersNeedingUpdate.length === 0) continue;
+
+    updatedFamiliesCount += 1;
+
+    if (familyNeedsUpdate) {
+      ops.push((batch) => {
+        batch.update(doc(db, 'families', family.id), {
+          familyName: expectedFamilyName,
+          updatedAt: serverTimestamp(),
+        });
+      });
+    }
+
+    for (const m of membersNeedingUpdate) {
+      ops.push((batch) => {
+        batch.update(doc(db, 'members', m.id), {
+          familyName: expectedFamilyName,
+          updatedAt: serverTimestamp(),
+        });
+      });
+    }
+
+    ops.push((batch) => {
+      addAuditLogToBatch(
+        batch,
+        {
+          action: 'EDICAO',
+          targetType: 'FAMILY',
+          targetId: family.id,
+          targetLabel: expectedFamilyName,
+          summary: `Nome da família padronizado de "${family.familyName}" para "${expectedFamilyName}" mantendo todos os vínculos familiares.`,
+        },
+        admin,
+      );
+    });
+  }
+
+  if (ops.length === 0) return 0;
+
+  const CHUNK_SIZE = 350;
+  try {
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      for (const apply of chunk) {
+        apply(batch);
+      }
+      await batch.commit();
+    }
+    return updatedFamiliesCount;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'families');
+  }
+}
+
+export async function archiveDashboardApprovals(
+  submissionsToArchive: RegistrationSubmission[],
+  mode: DashboardArchiveMode,
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  if (admin.role !== 'ADMIN_GERAL') {
+    throw new Error(
+      'Apenas o Administrador Geral pode limpar ou arquivar registros do Dashboard.',
+    );
+  }
+  if (submissionsToArchive.length === 0) return;
+
+  if (mode === 'ALL_HISTORY') {
+    const batch = writeBatch(db);
+    addAuditLogToBatch(
+      batch,
+      {
+        action: 'EDICAO',
+        targetType: 'SUBMISSION',
+        targetId: ARCHIVE_BULK_TARGET_ID,
+        targetLabel: 'Histórico de aprovações no Dashboard',
+        summary: `${ARCHIVE_ALL_MARKER} ${submissionsToArchive.length} ${submissionsToArchive.length === 1 ? 'registro histórico de aprovação arquivado' : 'registros históricos de aprovação arquivados'} da exibição do Dashboard. Membros ativos, famílias, solicitações pendentes e auditoria preservados.`,
+      },
+      admin,
+    );
+    try {
+      await batch.commit();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, 'auditLogs');
+    }
+    return;
+  }
+
+  const CHUNK_SIZE = 350;
+  try {
+    for (let i = 0; i < submissionsToArchive.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      const chunk = submissionsToArchive.slice(i, i + CHUNK_SIZE);
+      for (const sub of chunk) {
+        addAuditLogToBatch(
+          batch,
+          {
+            action: 'EDICAO',
+            targetType: 'SUBMISSION',
+            targetId: sub.id,
+            targetLabel: `${sub.primary.fullName} (${sub.protocolId})`,
+            summary: `${ARCHIVE_ITEM_MARKER} Registro histórico de aprovação ${sub.protocolId} (${sub.primary.fullName}) arquivado da exibição do Dashboard. Membros ativos, famílias, pendentes e auditoria preservados.`,
+          },
+          admin,
+        );
+      }
+      await batch.commit();
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'auditLogs');
   }
 }
 
@@ -953,6 +1219,9 @@ export async function deleteIndividualMember(
   try {
     await runTransaction(db, async (tx) => {
       const familySnap = familyRef ? await tx.get(familyRef) : null;
+      const remainingSnaps = await Promise.all(
+        remaining.map((r) => tx.get(doc(db, 'members', r.id))),
+      );
 
       tx.delete(memberRef);
 
@@ -970,15 +1239,29 @@ export async function deleteIndividualMember(
             const remainingChildren = remaining.filter(
               (m) => m.id !== nextPrimary.id && m.role === 'FILHO',
             ).length;
+            const promotedFamilyName = buildOfficialFamilyName(
+              nextPrimary.fullName,
+              inferTitularGenderFromName(nextPrimary.fullName),
+            );
 
-            if (nextPrimary.role !== 'TITULAR') {
-              tx.update(doc(db, 'members', nextPrimary.id), {
-                role: 'TITULAR',
-                updatedAt: serverTimestamp(),
-              });
+            for (const remSnap of remainingSnaps) {
+              if (!remSnap.exists()) continue;
+              if (remSnap.id === nextPrimary.id) {
+                tx.update(remSnap.ref, {
+                  role: 'TITULAR',
+                  familyName: promotedFamilyName,
+                  updatedAt: serverTimestamp(),
+                });
+              } else if (remSnap.data().familyName !== promotedFamilyName) {
+                tx.update(remSnap.ref, {
+                  familyName: promotedFamilyName,
+                  updatedAt: serverTimestamp(),
+                });
+              }
             }
 
             tx.update(familyRef, {
+              familyName: promotedFamilyName,
               primaryMemberId: nextPrimary.id,
               spouseName: '',
               marriageDate: '',
@@ -986,7 +1269,7 @@ export async function deleteIndividualMember(
               updatedAt: serverTimestamp(),
             });
 
-            summaryText = `Titular ${member.fullName} excluído individualmente de ${member.familyName}. ${nextPrimary.fullName} assumiu como titular e ${remaining.length} ${remaining.length === 1 ? 'integrante foi preservado' : 'integrantes foram preservados'}.`;
+            summaryText = `Titular ${member.fullName} excluído individualmente de ${member.familyName}. ${nextPrimary.fullName} assumiu como titular (${promotedFamilyName}) e ${remaining.length} ${remaining.length === 1 ? 'integrante foi preservado' : 'integrantes foram preservados'}.`;
           } else if (member.role === 'CONJUGE') {
             const remainingChildren = remaining.filter(
               (m) => m.role === 'FILHO',

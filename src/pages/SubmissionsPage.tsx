@@ -19,6 +19,7 @@ import type {
   RegistrationStatus,
   RegistrationSubmission,
   SubmissionPersonInput,
+  TitularGender,
 } from '../types/adns';
 import {
   formatDateBr,
@@ -26,11 +27,19 @@ import {
   formatPhoneBr,
   normalizeDigits,
 } from '../utils/dateUtils';
+import {
+  buildOfficialFamilyName,
+  resolveSubmissionGender,
+} from '../utils/familyNameUtils';
 
 interface SubmissionsPageProps {
   submissions: RegistrationSubmission[];
+  activeSourceSubmissionIds: Set<string>;
   canDelete: boolean;
-  onApprove: (submission: RegistrationSubmission) => Promise<void>;
+  onApprove: (
+    submission: RegistrationSubmission,
+    gender: TitularGender,
+  ) => Promise<void>;
   onReject: (submission: RegistrationSubmission, reason: string) => Promise<void>;
   onUpdatePending: (
     submission: RegistrationSubmission,
@@ -55,6 +64,7 @@ const MARITAL_OPTIONS: MaritalStatus[] = [
 
 export function SubmissionsPage({
   submissions,
+  activeSourceSubmissionIds,
   canDelete,
   onApprove,
   onReject,
@@ -86,6 +96,7 @@ export function SubmissionsPage({
     phone: '',
   });
   const [editChildren, setEditChildren] = useState<SubmissionPersonInput[]>([]);
+  const [approvalGender, setApprovalGender] = useState<TitularGender>('MASCULINO');
   const [history, setHistory] = useState<HistoryEntry[]>([]);
 
   const filtered = useMemo(() => {
@@ -132,6 +143,7 @@ export function SubmissionsPage({
 
   const openModal = (sub: RegistrationSubmission) => {
     setSelectedId(sub.id);
+    setApprovalGender(resolveSubmissionGender(sub));
     setShowRejectInput(false);
     setShowDeleteConfirm(false);
     setRejectReason('');
@@ -235,12 +247,15 @@ export function SubmissionsPage({
     }
   };
 
-  const handleConfirmApprove = async (sub: RegistrationSubmission) => {
+  const handleConfirmApprove = async (
+    sub: RegistrationSubmission,
+    genderOverride?: TitularGender,
+  ) => {
     if (busyAction) return;
     setBusyAction(sub.id);
     setModalError(null);
     try {
-      await onApprove(sub);
+      await onApprove(sub, genderOverride ?? resolveSubmissionGender(sub));
       setSelectedId(null);
     } catch {
       setModalError('Erro ao aprovar o cadastro no Firestore.');
@@ -347,7 +362,9 @@ export function SubmissionsPage({
                       <span
                         className={`font-semibold ${
                           sub.status === 'APROVADO'
-                            ? 'text-emerald-400'
+                            ? activeSourceSubmissionIds.has(sub.id)
+                              ? 'text-emerald-400'
+                              : 'text-amber-400'
                             : sub.status === 'PENDENTE'
                               ? 'text-[#F87171]'
                               : 'text-zinc-400'
@@ -356,7 +373,9 @@ export function SubmissionsPage({
                         {sub.status === 'PENDENTE'
                           ? 'Pendente'
                           : sub.status === 'APROVADO'
-                            ? 'Aprovado'
+                            ? activeSourceSubmissionIds.has(sub.id)
+                              ? 'Aprovado · Ativo no oficial'
+                              : 'Aprovado (membro/família excluído)'
                             : 'Rejeitado'}
                       </span>
                       <span aria-hidden="true">·</span>
@@ -772,6 +791,33 @@ export function SubmissionsPage({
                         </div>
                       )}
                     </dl>
+
+                    {selectedSubmission.status === 'PENDENTE' && (
+                      <div className="p-3.5 rounded-lg bg-[#0A0A0D] border border-[#D4AF37]/30 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                        <div className="space-y-0.5 min-w-0">
+                          <p className="text-xs text-zinc-400">
+                            Nome da família ao aprovar
+                          </p>
+                          <p className="text-sm font-bold text-[#D4AF37] truncate">
+                            {buildOfficialFamilyName(
+                              selectedSubmission.primary.fullName,
+                              approvalGender,
+                            )}
+                          </p>
+                        </div>
+                        <select
+                          aria-label="Tratamento na família"
+                          value={approvalGender}
+                          onChange={(e) =>
+                            setApprovalGender(e.target.value as TitularGender)
+                          }
+                          className="min-h-[38px] px-3 py-1.5 text-xs font-semibold text-white bg-[#141419] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37] shrink-0"
+                        >
+                          <option value="MASCULINO">Irmão (Masculino)</option>
+                          <option value="FEMININO">Irmã (Feminino)</option>
+                        </select>
+                      </div>
+                    )}
                   </div>
 
                   {/* Cônjuge */}
@@ -1022,7 +1068,9 @@ export function SubmissionsPage({
                       <button
                         type="button"
                         disabled={busyAction !== null}
-                        onClick={() => void handleConfirmApprove(selectedSubmission)}
+                        onClick={() =>
+                          void handleConfirmApprove(selectedSubmission, approvalGender)
+                        }
                         className="inline-flex items-center gap-2 min-h-[44px] px-5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 disabled:opacity-50 text-white text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
                       >
                         <CheckCircle2 className="w-4 h-4" />

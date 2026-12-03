@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Clock,
@@ -62,6 +62,28 @@ const MARITAL_OPTIONS: MaritalStatus[] = [
   'Divorciado(a)',
 ];
 
+function formatRejectErrorMessage(err: unknown): string {
+  if (!(err instanceof Error) || !err.message) {
+    return 'Não foi possível rejeitar a solicitação no Firestore.';
+  }
+  try {
+    const parsed = JSON.parse(err.message) as {
+      error?: string;
+      path?: string;
+    };
+    if (parsed && typeof parsed.error === 'string' && parsed.error.trim()) {
+      const raw = parsed.error.trim();
+      if (raw.toLowerCase().includes('permission')) {
+        return `Permissão bloqueada pelo Firestore (${raw}) ao atualizar "${parsed.path ?? 'solicitação'}".`;
+      }
+      return `Erro ao rejeitar a solicitação: ${raw}`;
+    }
+  } catch {
+    // err.message não está em JSON
+  }
+  return err.message;
+}
+
 export function SubmissionsPage({
   submissions,
   activeSourceSubmissionIds,
@@ -99,6 +121,8 @@ export function SubmissionsPage({
   const [editChildren, setEditChildren] = useState<SubmissionPersonInput[]>([]);
   const [approvalGender, setApprovalGender] = useState<TitularGender>('MASCULINO');
   const [history, setHistory] = useState<HistoryEntry[]>([]);
+  const rejectBoxRef = useRef<HTMLDivElement | null>(null);
+  const rejectInputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const filtered = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
@@ -138,6 +162,18 @@ export function SubmissionsPage({
     const unsub = subscribeSubmissionHistory(selectedId, setHistory);
     return () => unsub();
   }, [selectedId]);
+
+  useEffect(() => {
+    if (!showRejectInput) return;
+    const raf = window.requestAnimationFrame(() => {
+      rejectBoxRef.current?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+      rejectInputRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [showRejectInput]);
 
   const counts = {
     PENDENTE: submissions.filter((s) => s.status === 'PENDENTE').length,
@@ -249,8 +285,8 @@ export function SubmissionsPage({
       setRejectReason('');
       setShowRejectInput(false);
       setSelectedId(null);
-    } catch {
-      setModalError('Erro ao rejeitar a solicitação.');
+    } catch (err) {
+      setModalError(formatRejectErrorMessage(err));
     } finally {
       setBusyAction(null);
     }
@@ -475,7 +511,7 @@ export function SubmissionsPage({
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
         >
           <div className="w-full sm:max-w-2xl bg-[#141419] border border-white/15 rounded-t-2xl sm:rounded-xl max-h-[92vh] flex flex-col overflow-hidden">
-            <div className="px-5 sm:px-6 py-4 bg-[#0A0A0D] border-b border-white/10 flex items-center justify-between gap-4">
+            <div className="px-5 sm:px-6 py-4 bg-[#0A0A0D] border-b border-white/10 flex items-center justify-between gap-4 shrink-0">
               <div className="min-w-0">
                 <p className="text-xs font-tabular text-[#D4AF37]">
                   {selectedSubmission.protocolId} · {selectedSubmission.status}
@@ -509,12 +545,16 @@ export function SubmissionsPage({
               </div>
             </div>
 
-            <div className="p-5 sm:p-6 overflow-y-auto space-y-6">
-              {modalError && (
-                <div className="p-3.5 rounded-lg bg-[#B91C1C]/15 border border-[#B91C1C]/50 text-xs text-red-200">
-                  {modalError}
-                </div>
-              )}
+            {modalError && (
+              <div
+                role="alert"
+                className="mx-5 sm:mx-6 mt-4 p-3.5 rounded-lg bg-[#B91C1C]/15 border border-[#B91C1C]/50 text-xs text-red-200 shrink-0 break-words"
+              >
+                {modalError}
+              </div>
+            )}
+
+            <div className="flex-1 min-h-0 p-5 sm:p-6 overflow-y-auto space-y-6">
 
               {isEditing ? (
                 <div className="space-y-6">
@@ -935,45 +975,6 @@ export function SubmissionsPage({
                       </div>
                     )}
 
-                  {/* Caixa de rejeição */}
-                  {showRejectInput && selectedSubmission.status === 'PENDENTE' && (
-                    <div className="p-4 rounded-lg bg-[#0A0A0D] border border-[#B91C1C]/50 space-y-3">
-                      <label
-                        htmlFor="rejectReasonInput"
-                        className="block text-xs font-semibold text-zinc-200"
-                      >
-                        Motivo da rejeição (opcional)
-                      </label>
-                      <textarea
-                        id="rejectReasonInput"
-                        rows={2}
-                        value={rejectReason}
-                        onChange={(e) => setRejectReason(e.target.value)}
-                        placeholder="Ex.: Cadastro duplicado ou dados incompletos."
-                        className="w-full px-3 py-2 text-sm text-white bg-[#141419] border border-white/15 rounded-lg focus:outline-none focus:border-[#B91C1C]"
-                      />
-                      <div className="flex justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={() => setShowRejectInput(false)}
-                          className="min-h-[40px] px-3 text-xs font-semibold text-zinc-400 hover:text-white cursor-pointer"
-                        >
-                          Cancelar
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busyAction !== null}
-                          onClick={() => void handleConfirmReject()}
-                          className="min-h-[40px] px-4 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
-                        >
-                          {busyAction === 'reject'
-                            ? 'Rejeitando...'
-                            : 'Confirmar rejeição'}
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
                   {/* Caixa de confirmação de exclusão de cadastro pendente */}
                   {showDeleteConfirm &&
                     canDelete &&
@@ -1063,8 +1064,56 @@ export function SubmissionsPage({
               )}
             </div>
 
+            {selectedSubmission.status === 'PENDENTE' && !isEditing && showRejectInput && (
+              <div
+                ref={rejectBoxRef}
+                className="px-5 sm:px-6 py-4 bg-[#110D10] border-t border-[#B91C1C]/50 space-y-3 shrink-0"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="rejectReasonInput"
+                    className="block text-xs font-semibold text-red-200"
+                  >
+                    Motivo da rejeição (opcional)
+                  </label>
+                  <span className="text-[11px] font-tabular text-zinc-400">
+                    {selectedSubmission.protocolId}
+                  </span>
+                </div>
+                <textarea
+                  ref={rejectInputRef}
+                  id="rejectReasonInput"
+                  rows={2}
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="Ex.: Cadastro duplicado ou dados incompletos."
+                  className="w-full px-3 py-2 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#B91C1C]"
+                />
+                <div className="flex flex-wrap justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={busyAction === 'reject'}
+                    onClick={() => setShowRejectInput(false)}
+                    className="min-h-[40px] px-3.5 rounded-lg border border-white/15 text-xs font-semibold text-zinc-300 hover:text-white disabled:opacity-50 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busyAction !== null}
+                    onClick={() => void handleConfirmReject()}
+                    className="min-h-[40px] px-4 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {busyAction === 'reject'
+                      ? 'Rejeitando...'
+                      : 'Confirmar rejeição'}
+                  </button>
+                </div>
+              </div>
+            )}
+
             {selectedSubmission.status === 'PENDENTE' && (
-              <div className="px-5 sm:px-6 py-4 bg-[#0A0A0D] border-t border-white/10 flex flex-wrap items-center justify-between gap-3">
+              <div className="px-5 sm:px-6 py-4 bg-[#0A0A0D] border-t border-white/10 flex flex-wrap items-center justify-between gap-3 shrink-0">
                 {isEditing ? (
                   <div className="w-full flex items-center justify-end gap-3">
                     <button
@@ -1111,7 +1160,8 @@ export function SubmissionsPage({
                         type="button"
                         onClick={() => {
                           setShowDeleteConfirm(false);
-                          setShowRejectInput((prev) => !prev);
+                          setModalError(null);
+                          setShowRejectInput(true);
                         }}
                         className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2 rounded-lg border border-[#B91C1C]/60 text-[#F87171] hover:bg-[#B91C1C]/15 text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
                       >

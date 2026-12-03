@@ -93,13 +93,13 @@ function buildAuditDocPayload(
   },
   admin: AuthenticatedAdminProfile,
 ) {
-  const safeLabel = input.targetLabel.trim().slice(0, 160) || 'Registro ADNS';
+  const safeLabel = input.targetLabel.trim().slice(0, 160) || 'Registro ADNTS';
   const safeSummary = input.summary.trim().slice(0, 500) || 'Operação registrada.';
   return {
     action: input.action,
     targetType: input.targetType,
     targetId: input.targetId.trim().slice(0, 128),
-    targetLabel: safeLabel.length >= 2 ? safeLabel : 'ADNS',
+    targetLabel: safeLabel.length >= 2 ? safeLabel : 'ADNTS',
     summary: safeSummary.length >= 3 ? safeSummary : 'Operação',
     actorUid: admin.uid,
     actorEmail: admin.email,

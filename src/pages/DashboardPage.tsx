@@ -182,7 +182,7 @@ export function DashboardPage({
       {/* Cabeçalho da página */}
       <div className="space-y-1.5">
         <p className="text-xs font-medium text-[#D4AF37]">
-          Assembleia de Deus – Ministério de Taubaté – Setor ADNS
+          Assembleia de Deus – Ministério de Taubaté – Setor ADNTS
         </p>
         <h1 className="text-2xl sm:text-3xl font-bold text-white tracking-tight text-balance">
           Visão Geral da Secretaria

@@ -59,7 +59,7 @@ export function Sidebar({
           <AdnsEmblem size="md" />
           <div className="min-w-0">
             <p className="font-display text-sm font-bold text-white truncate">
-              ADNS – Gestão
+              ADNTS – Gestão
             </p>
             <p className="text-xs text-[#D4AF37] truncate">
               Ministério de Taubaté

@@ -58,7 +58,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               <AdnsEmblem size="md" />
               <div>
                 <p className="text-xs font-medium text-[#D4AF37]">
-                  ADNS – Gestão da Igreja
+                  ADNTS – Gestão da Igreja
                 </p>
                 <h1 className="text-lg font-bold text-white">
                   {this.state.isPermissionError

@@ -207,7 +207,7 @@ export function PublicRegistrationPage({
           <div className="flex items-center gap-3 min-w-0">
             <AdnsEmblem size="sm" />
             <span className="font-display text-sm sm:text-base font-bold text-white whitespace-nowrap truncate">
-              ADNS – Cadastro de Membros
+              ADNTS – Cadastro de Membros
             </span>
           </div>
 

@@ -78,6 +78,13 @@ function readModeFromHash(): AppMode {
   return hash === 'cadastro' ? 'public_form' : 'secretariat';
 }
 
+function normalizeSectorDisplay(raw: string | undefined, fallback: string): string {
+  const trimmed = raw?.trim();
+  if (!trimmed) return fallback;
+  if (trimmed.toLowerCase() === 'setor adns') return 'Setor ADNTS';
+  return trimmed;
+}
+
 export default function App() {
   const [appMode, setAppMode] = useState<AppMode>(() => readModeFromHash());
   const [activeSection, setActiveSection] = useState<MenuSection>('dashboard');
@@ -104,7 +111,7 @@ export default function App() {
 
   const [settings, setSettings] = useState<ChurchSettings>({
     churchName: 'Assembleia de Deus – Ministério de Taubaté',
-    sectorName: 'Setor ADNS',
+    sectorName: 'Setor ADNTS',
     publicFormHash: 'cadastro',
   });
 
@@ -122,7 +129,7 @@ export default function App() {
       setSettings((prev) => ({
         ...prev,
         churchName: partial.churchName || prev.churchName,
-        sectorName: partial.sectorName || prev.sectorName,
+        sectorName: normalizeSectorDisplay(partial.sectorName, prev.sectorName),
       }));
     });
   }, []);
@@ -181,7 +188,7 @@ export default function App() {
       setSettings((prev) => ({
         ...prev,
         churchName: partial.churchName || prev.churchName,
-        sectorName: partial.sectorName || prev.sectorName,
+        sectorName: normalizeSectorDisplay(partial.sectorName, prev.sectorName),
       }));
     });
 
@@ -381,10 +388,10 @@ export default function App() {
             <AdnsEmblem size="lg" />
             <div className="space-y-0.5 min-w-0">
               <p className="text-xs font-medium text-[#D4AF37]">
-                Setor ADNS · Área Administrativa
+                Setor ADNTS · Área Administrativa
               </p>
               <h1 className="text-xl font-bold text-white tracking-tight">
-                ADNS – Gestão da Igreja
+                ADNTS – Gestão da Igreja
               </h1>
             </div>
           </div>
@@ -525,7 +532,7 @@ export default function App() {
 
             <div className="flex items-center gap-2 text-xs sm:text-sm min-w-0">
               <span className="text-zinc-400 hidden sm:inline whitespace-nowrap">
-                ADNS – Gestão da Igreja
+                ADNTS – Gestão da Igreja
               </span>
               <span aria-hidden="true" className="text-zinc-600 hidden sm:inline">
                 /

@@ -125,7 +125,7 @@ export function buildMembersPdfDocument(
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(9);
   doc.text(
-    'ASSEMBLEIA DE DEUS – MINISTÉRIO DE TAUBATÉ – SETOR ADNS',
+    'ASSEMBLEIA DE DEUS – MINISTÉRIO DE TAUBATÉ – SETOR ADNTS',
     marginX + 4,
     18.5,
   );
@@ -236,7 +236,7 @@ export function buildMembersPdfDocument(
     doc.setFontSize(8);
     doc.setTextColor(113, 113, 122);
     doc.text(
-      'ADNS – Gestão da Igreja · Documento de uso interno da Secretaria',
+      'ADNTS – Gestão da Igreja · Documento de uso interno da Secretaria',
       marginX,
       pageHeight - 8.5,
     );
@@ -270,8 +270,8 @@ export function downloadMembersPdfReport(
     Boolean(options?.congregationFilter) &&
     options?.congregationFilter !== 'ALL';
   const fileName = isFiltered
-    ? `relatorio-membros-${slugifyForFilename(options?.congregationLabel || 'congregacao')}-adns-${yyyy}-${mm}-${dd}.pdf`
-    : `relatorio-geral-membros-adns-${yyyy}-${mm}-${dd}.pdf`;
+    ? `relatorio-membros-${slugifyForFilename(options?.congregationLabel || 'congregacao')}-adnts-${yyyy}-${mm}-${dd}.pdf`
+    : `relatorio-geral-membros-adnts-${yyyy}-${mm}-${dd}.pdf`;
 
   const { doc, totalMembers } = buildMembersPdfDocument(members, families, {
     ...options,

@@ -3,7 +3,7 @@ interface AdnsEmblemProps {
 }
 
 const OFFICIAL_LOGO_SRC =
-  '/assets/aistudio/file_00000000520c820ebc2aa95380f0cea5_c808ad38_c808ad38.png';
+  '/assets/aistudio/file_000000006264820e8dc654be24449463_a1b16cc1.png';
 
 export function AdnsEmblem({ size = 'md' }: AdnsEmblemProps) {
   const dimensions =
@@ -17,7 +17,7 @@ export function AdnsEmblem({ size = 'md' }: AdnsEmblemProps) {
     <div className="shrink-0 flex items-center justify-center">
       <img
         src={OFFICIAL_LOGO_SRC}
-        alt="Logomarca oficial Assembleia de Deus – Ministério de Taubaté – Setor ADNS"
+        alt="Logomarca oficial Assembleia de Deus – Ministério de Taubaté – Setor ADNTS"
         className={`${dimensions} object-contain select-none`}
       />
     </div>

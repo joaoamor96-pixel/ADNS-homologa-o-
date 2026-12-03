@@ -89,6 +89,7 @@ export interface SubmissionPersonInput {
   fullName: string;
   birthDate: string;
   phone: string;
+  congregation?: string;
 }
 
 export interface RegistrationSubmission {

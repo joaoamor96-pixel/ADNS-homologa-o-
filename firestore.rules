@@ -72,10 +72,11 @@ service cloud.firestore {
     function isValidPersonMap(person) {
       return person is map
         && person.keys().hasAll(['fullName', 'birthDate', 'phone'])
-        && person.keys().hasOnly(['fullName', 'birthDate', 'phone'])
+        && person.keys().hasOnly(['fullName', 'birthDate', 'phone', 'congregation'])
         && person.fullName is string && person.fullName.size() >= 3 && person.fullName.size() <= 120
         && isIsoDate(person.birthDate)
-        && person.phone is string && person.phone.size() <= 30;
+        && person.phone is string && person.phone.size() <= 30
+        && (!('congregation' in person) || (person.congregation is string && person.congregation.size() <= 120));
     }
 
     function isValidPrimaryMap(primary) {

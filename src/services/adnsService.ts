@@ -55,6 +55,7 @@ import {
   ARCHIVE_ITEM_MARKER,
   type DashboardArchiveMode,
 } from '../utils/auditArchiveUtils';
+import { normalizeCongregationSpaces } from '../utils/congregationUtils';
 
 function toIsoString(val: unknown): string {
   if (val instanceof Timestamp) {
@@ -210,24 +211,32 @@ export async function submitPublicRegistration(
   const protocolId = makeSubmissionProtocolId(resolvedGender);
   const path = `submissions/${protocolId}`;
 
+  const spouseCongregation = normalizeCongregationSpaces(
+    payload.spouse?.congregation,
+  );
   const cleanSpouse = payload.spouse
     ? {
         fullName: payload.spouse.fullName.trim().slice(0, 120),
         birthDate: payload.spouse.birthDate.trim().slice(0, 10),
         phone: payload.spouse.phone.trim().slice(0, 30),
+        ...(spouseCongregation ? { congregation: spouseCongregation } : {}),
       }
     : undefined;
 
-  const cleanChildren = payload.children.slice(0, 10).map((child) => ({
-    fullName: child.fullName.trim().slice(0, 120),
-    birthDate: child.birthDate.trim().slice(0, 10),
-    phone: child.phone.trim().slice(0, 30),
-  }));
+  const cleanChildren = payload.children.slice(0, 10).map((child) => {
+    const childCongregation = normalizeCongregationSpaces(child.congregation);
+    return {
+      fullName: child.fullName.trim().slice(0, 120),
+      birthDate: child.birthDate.trim().slice(0, 10),
+      phone: child.phone.trim().slice(0, 30),
+      ...(childCongregation ? { congregation: childCongregation } : {}),
+    };
+  });
 
   const docBody = {
     protocolId,
     status: 'PENDENTE',
-    congregation: (payload.congregation ?? '').trim().slice(0, 120),
+    congregation: normalizeCongregationSpaces(payload.congregation),
     primary: {
       fullName: payload.primary.fullName.trim().slice(0, 120),
       birthDate: payload.primary.birthDate.trim().slice(0, 10),
@@ -309,6 +318,10 @@ export function subscribeSubmissions(
                 fullName: String(spouse.fullName ?? ''),
                 birthDate: String(spouse.birthDate ?? ''),
                 phone: String(spouse.phone ?? ''),
+                congregation:
+                  typeof spouse.congregation === 'string' && spouse.congregation
+                    ? spouse.congregation
+                    : undefined,
               }
             : undefined,
           children: Array.isArray(d.children)
@@ -316,6 +329,10 @@ export function subscribeSubmissions(
                 fullName: String(c.fullName ?? ''),
                 birthDate: String(c.birthDate ?? ''),
                 phone: String(c.phone ?? ''),
+                congregation:
+                  typeof c.congregation === 'string' && c.congregation
+                    ? c.congregation
+                    : undefined,
               }))
             : [],
           lgpdConsent: Boolean(d.lgpdConsent),
@@ -602,7 +619,12 @@ export async function approveSubmission(
     submission.primary.fullName,
     resolvedGender,
   );
-  const congregation = (submission.congregation ?? '').trim().slice(0, 120);
+  const primaryCongregation = normalizeCongregationSpaces(
+    submission.congregation,
+  );
+  const spouseCongregation = normalizeCongregationSpaces(
+    submission.spouse?.congregation,
+  );
   const marriageDate = (submission.primary.marriageDate ?? '').trim().slice(0, 10);
 
   batch.set(doc(db, 'families', familyId), {
@@ -626,7 +648,7 @@ export async function approveSubmission(
     phone: submission.primary.phone.trim().slice(0, 30),
     maritalStatus: submission.primary.maritalStatus,
     marriageDate,
-    congregation,
+    congregation: primaryCongregation,
     sourceSubmissionId: submission.id,
     approvedByUid: admin.uid,
     approvedByEmail: admin.email,
@@ -645,7 +667,7 @@ export async function approveSubmission(
       phone: submission.spouse.phone.trim().slice(0, 30),
       maritalStatus: 'Casado(a)',
       marriageDate,
-      congregation,
+      congregation: spouseCongregation,
       sourceSubmissionId: submission.id,
       approvedByUid: admin.uid,
       approvedByEmail: admin.email,
@@ -656,6 +678,7 @@ export async function approveSubmission(
 
   submission.children.forEach((child, idx) => {
     const childId = makeShortId(`memc${idx}`);
+    const childCongregation = normalizeCongregationSpaces(child.congregation);
     batch.set(doc(db, 'members', childId), {
       familyId,
       familyName: familyName.slice(0, 120),
@@ -665,7 +688,7 @@ export async function approveSubmission(
       phone: child.phone.trim().slice(0, 30),
       maritalStatus: '',
       marriageDate: '',
-      congregation,
+      congregation: childCongregation,
       sourceSubmissionId: submission.id,
       approvedByUid: admin.uid,
       approvedByEmail: admin.email,
@@ -769,21 +792,33 @@ export async function updatePendingSubmission(
   admin: AuthenticatedAdminProfile,
 ): Promise<void> {
   const batch = writeBatch(db);
+  const cleanSpouseCongregation = normalizeCongregationSpaces(
+    updates.spouse?.congregation,
+  );
   const cleanSpouse = updates.spouse
     ? {
         fullName: updates.spouse.fullName.trim().slice(0, 120),
         birthDate: updates.spouse.birthDate.trim().slice(0, 10),
         phone: updates.spouse.phone.trim().slice(0, 30),
+        ...(cleanSpouseCongregation
+          ? { congregation: cleanSpouseCongregation }
+          : {}),
       }
     : undefined;
-  const cleanChildren = updates.children.slice(0, 10).map((c) => ({
-    fullName: c.fullName.trim().slice(0, 120),
-    birthDate: c.birthDate.trim().slice(0, 10),
-    phone: c.phone.trim().slice(0, 30),
-  }));
+  const cleanChildren = updates.children.slice(0, 10).map((c) => {
+    const cleanChildCongregation = normalizeCongregationSpaces(c.congregation);
+    return {
+      fullName: c.fullName.trim().slice(0, 120),
+      birthDate: c.birthDate.trim().slice(0, 10),
+      phone: c.phone.trim().slice(0, 30),
+      ...(cleanChildCongregation
+        ? { congregation: cleanChildCongregation }
+        : {}),
+    };
+  });
 
   batch.update(doc(db, 'submissions', submission.id), {
-    congregation: (updates.congregation ?? '').trim().slice(0, 120),
+    congregation: normalizeCongregationSpaces(updates.congregation),
     primary: {
       fullName: updates.primary.fullName.trim().slice(0, 120),
       birthDate: updates.primary.birthDate.trim().slice(0, 10),
@@ -903,7 +938,7 @@ export async function updateMemberRecord(
         phone: updates.phone.trim().slice(0, 30),
         maritalStatus: updates.maritalStatus ?? '',
         marriageDate: cleanMarriageDate,
-        congregation: (updates.congregation ?? '').trim().slice(0, 120),
+        congregation: normalizeCongregationSpaces(updates.congregation),
         updatedAt: serverTimestamp(),
       });
 
@@ -979,6 +1014,80 @@ export async function updateMemberRecord(
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `members/${member.id}`);
+  }
+}
+
+export async function standardizeCongregationNames(
+  targetMembers: MemberRecord[],
+  targetCongregationName: string,
+  admin: AuthenticatedAdminProfile,
+): Promise<number> {
+  const cleanTarget = normalizeCongregationSpaces(targetCongregationName);
+  const membersToUpdate = targetMembers.filter(
+    (m) => normalizeCongregationSpaces(m.congregation) !== cleanTarget,
+  );
+  if (membersToUpdate.length === 0) return 0;
+
+  const targetLabelDisplay = cleanTarget || 'Não informada';
+  const previousVariants = Array.from(
+    new Set(
+      membersToUpdate.map(
+        (m) => normalizeCongregationSpaces(m.congregation) || 'Não informada',
+      ),
+    ),
+  );
+
+  const ops: Array<(batch: WriteBatch) => void> = [];
+  for (const m of membersToUpdate) {
+    const oldVal = normalizeCongregationSpaces(m.congregation) || 'Não informada';
+    ops.push((batch) => {
+      batch.update(doc(db, 'members', m.id), {
+        congregation: cleanTarget,
+        updatedAt: serverTimestamp(),
+      });
+    });
+    ops.push((batch) => {
+      const logId = makeShortId('log');
+      batch.set(doc(db, 'members', m.id, 'history', logId), {
+        action: 'EDICAO',
+        summary: `Congregação padronizada de "${oldVal}" para "${targetLabelDisplay}".`.slice(
+          0,
+          400,
+        ),
+        actorUid: admin.uid,
+        actorEmail: admin.email,
+        createdAt: serverTimestamp(),
+      });
+    });
+  }
+
+  ops.push((batch) => {
+    addAuditLogToBatch(
+      batch,
+      {
+        action: 'EDICAO',
+        targetType: 'MEMBER',
+        targetId: membersToUpdate[0].id,
+        targetLabel: targetLabelDisplay,
+        summary: `Padronização de congregação para "${targetLabelDisplay}" aplicada em ${membersToUpdate.length} ${membersToUpdate.length === 1 ? 'membro' : 'membros'} (origem: ${previousVariants.join(', ')}).`,
+      },
+      admin,
+    );
+  });
+
+  const CHUNK_SIZE = 350;
+  try {
+    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
+      const batch = writeBatch(db);
+      const chunk = ops.slice(i, i + CHUNK_SIZE);
+      for (const apply of chunk) {
+        apply(batch);
+      }
+      await batch.commit();
+    }
+    return membersToUpdate.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, 'members');
   }
 }
 

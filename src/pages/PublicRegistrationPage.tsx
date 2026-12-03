@@ -34,6 +34,7 @@ const EMPTY_PERSON: SubmissionPersonInput = {
   fullName: '',
   birthDate: '',
   phone: '',
+  congregation: '',
 };
 
 const MARITAL_OPTIONS: MaritalStatus[] = [
@@ -169,12 +170,14 @@ export function PublicRegistrationPage({
               fullName: spouse.fullName.trim(),
               birthDate: spouse.birthDate,
               phone: spouse.phone.trim(),
+              congregation: spouse.congregation?.trim() || undefined,
             }
           : undefined,
         children: children.map((c) => ({
           fullName: c.fullName.trim(),
           birthDate: c.birthDate,
           phone: c.phone.trim(),
+          congregation: c.congregation?.trim() || undefined,
         })),
         lgpdConsent,
       });
@@ -413,11 +416,15 @@ export function PublicRegistrationPage({
                   <input
                     id="pub-congregation"
                     type="text"
+                    maxLength={120}
                     value={congregation}
                     onChange={(e) => setCongregation(e.target.value)}
-                    placeholder="Ex.: Sede Setor ADNS"
+                    placeholder="Ex.: Congregação Central, Laranjal, Bairro Alto..."
                     className="w-full min-h-[48px] px-3.5 py-2.5 text-base text-white placeholder:text-zinc-500 bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
                   />
+                  <p className="text-[11px] text-zinc-400 mt-1">
+                    Digite livremente o nome da sua congregação. Se não informar, ficará como &ldquo;Não informada&rdquo;.
+                  </p>
                 </div>
 
                 {maritalStatus === 'Casado(a)' && (
@@ -522,6 +529,28 @@ export function PublicRegistrationPage({
                         }
                         placeholder="(12) 99999-9999"
                         className="w-full min-h-[48px] px-3.5 py-2.5 text-base font-tabular text-white placeholder:text-zinc-500 bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                      />
+                    </div>
+                    <div className="md:col-span-2">
+                      <label
+                        htmlFor="spouse-congregation"
+                        className="block text-sm font-medium text-zinc-200 mb-1.5"
+                      >
+                        Congregação do cônjuge (opcional)
+                      </label>
+                      <input
+                        id="spouse-congregation"
+                        type="text"
+                        maxLength={120}
+                        value={spouse.congregation ?? ''}
+                        onChange={(e) =>
+                          setSpouse((p) => ({
+                            ...p,
+                            congregation: e.target.value,
+                          }))
+                        }
+                        placeholder="Digite a congregação onde o cônjuge congrega"
+                        className="w-full min-h-[48px] px-3.5 py-2.5 text-base text-white placeholder:text-zinc-500 bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
                       />
                     </div>
                   </div>
@@ -631,6 +660,25 @@ export function PublicRegistrationPage({
                             }
                             placeholder="(12) 99999-9999"
                             className="w-full min-h-[46px] px-3.5 py-2 text-sm font-tabular text-white placeholder:text-zinc-500 bg-[#141419] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                          />
+                        </div>
+                        <div className="md:col-span-2">
+                          <label
+                            htmlFor={`child-congregation-${idx}`}
+                            className="block text-xs font-medium text-zinc-300 mb-1"
+                          >
+                            Congregação do filho(a) (opcional)
+                          </label>
+                          <input
+                            id={`child-congregation-${idx}`}
+                            type="text"
+                            maxLength={120}
+                            value={child.congregation ?? ''}
+                            onChange={(e) =>
+                              handleChildChange(idx, 'congregation', e.target.value)
+                            }
+                            placeholder="Digite a congregação onde congrega (opcional)"
+                            className="w-full min-h-[46px] px-3.5 py-2 text-sm text-white placeholder:text-zinc-500 bg-[#141419] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
                           />
                         </div>
                       </div>

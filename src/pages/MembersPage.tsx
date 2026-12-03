@@ -1,9 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Building2,
+  Check,
   Clock,
   Edit3,
   Eye,
+  FileDown,
   Save,
   Search,
   Trash2,
@@ -21,6 +24,14 @@ import type {
   TitularGender,
 } from '../types/adns';
 import {
+  buildCongregationGroups,
+  formatCongregationDisplay,
+  memberMatchesCongregationFilter,
+  normalizeCongregationSpaces,
+  UNINFORMED_CONGREGATION_FILTER,
+  UNINFORMED_CONGREGATION_LABEL,
+} from '../utils/congregationUtils';
+import {
   formatDateBr,
   formatDateTimeBr,
   formatPhoneBr,
@@ -29,9 +40,15 @@ import {
 import {
   buildOfficialFamilyName,
   extractGenderFromFamilyName,
+  formatGenderLabel,
   inferTitularGenderFromName,
   resolveFamilyExpectedName,
+  resolveMemberGender,
 } from '../utils/familyNameUtils';
+import {
+  downloadMembersPdfReport,
+  sortMembersAlphabetically,
+} from '../utils/memberPdfReport';
 
 interface MembersPageProps {
   members: MemberRecord[];
@@ -57,6 +74,10 @@ interface MembersPageProps {
     familyMembers: MemberRecord[],
     nextGender: TitularGender,
   ) => Promise<void>;
+  onStandardizeCongregations: (
+    targetMembers: MemberRecord[],
+    targetCongregationName: string,
+  ) => Promise<number>;
   onDeleteMember: (
     member: MemberRecord,
     familyMembers: MemberRecord[],
@@ -94,12 +115,14 @@ export function MembersPage({
   canDelete,
   onUpdateMember,
   onToggleFamilyGender,
+  onStandardizeCongregations,
   onDeleteMember,
   onDeleteFamily,
 }: MembersPageProps) {
   const [viewTab, setViewTab] = useState<ViewTab>('MEMBERS');
   const [searchTerm, setSearchTerm] = useState('');
   const [roleFilter, setRoleFilter] = useState<RoleFilter>('TODOS');
+  const [congregationFilter, setCongregationFilter] = useState<string>('ALL');
   const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
   const [isEditing, setIsEditing] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -110,6 +133,17 @@ export function MembersPage({
   const [deleteTarget, setDeleteTarget] = useState<DeleteTarget>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [showPdfModal, setShowPdfModal] = useState(false);
+  const [pdfScopeMode, setPdfScopeMode] = useState<'ALL' | 'CONGREGATION'>('ALL');
+  const [pdfCongregationKey, setPdfCongregationKey] = useState<string>('');
+
+  const [showStandardizeModal, setShowStandardizeModal] = useState(false);
+  const [selectedRawVariants, setSelectedRawVariants] = useState<string[]>([]);
+  const [standardizeTargetName, setStandardizeTargetName] = useState('');
+  const [isStandardizing, setIsStandardizing] = useState(false);
+  const [standardizeError, setStandardizeError] = useState<string | null>(null);
 
   const [formState, setFormState] = useState<{
     fullName: string;
@@ -133,15 +167,55 @@ export function MembersPage({
     congregation: '',
   });
 
+  const familyById = useMemo(() => {
+    const map = new Map<string, FamilyRecord>();
+    for (const family of families) {
+      map.set(family.id, family);
+    }
+    return map;
+  }, [families]);
+
+  const sortedUniqueMembers = useMemo(
+    () => sortMembersAlphabetically(members),
+    [members],
+  );
+
+  const congregationSummary = useMemo(
+    () => buildCongregationGroups(sortedUniqueMembers),
+    [sortedUniqueMembers],
+  );
+
+  const multiVariantCount = useMemo(
+    () =>
+      congregationSummary.groups.filter((g) => g.hasMultipleVariants).length,
+    [congregationSummary.groups],
+  );
+
+  useEffect(() => {
+    if (congregationFilter === 'ALL') return;
+    if (congregationFilter === UNINFORMED_CONGREGATION_FILTER) {
+      if (congregationSummary.uninformedCount === 0) {
+        setCongregationFilter('ALL');
+      }
+      return;
+    }
+    const stillExists = congregationSummary.groups.some(
+      (g) => g.key === congregationFilter,
+    );
+    if (!stillExists) {
+      setCongregationFilter('ALL');
+    }
+  }, [congregationFilter, congregationSummary]);
+
   const selectedMember = useMemo(
-    () => members.find((m) => m.id === selectedMemberId) || null,
-    [members, selectedMemberId],
+    () => sortedUniqueMembers.find((m) => m.id === selectedMemberId) || null,
+    [sortedUniqueMembers, selectedMemberId],
   );
 
   const selectedFamily = useMemo(() => {
     if (!selectedMember) return null;
-    return families.find((f) => f.id === selectedMember.familyId) || null;
-  }, [families, selectedMember]);
+    return familyById.get(selectedMember.familyId) || null;
+  }, [familyById, selectedMember]);
 
   useEffect(() => {
     if (!selectedMemberId) {
@@ -152,28 +226,44 @@ export function MembersPage({
     return () => unsub();
   }, [selectedMemberId]);
 
+  const getEffectiveMarriageDate = (member: MemberRecord): string => {
+    if (member.role === 'FILHO') return '';
+    if (member.marriageDate) return member.marriageDate;
+    if (member.maritalStatus === 'Casado(a)') {
+      return familyById.get(member.familyId)?.marriageDate || '';
+    }
+    return '';
+  };
+
   const filteredMembers = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     const digits = normalizeDigits(searchTerm);
 
-    return members.filter((m) => {
+    return sortedUniqueMembers.filter((m) => {
       if (roleFilter !== 'TODOS' && m.role !== roleFilter) return false;
+      if (!memberMatchesCongregationFilter(m.congregation, congregationFilter)) {
+        return false;
+      }
       if (!q) return true;
 
       return (
         m.fullName.toLowerCase().includes(q) ||
         m.familyName.toLowerCase().includes(q) ||
         m.phone.toLowerCase().includes(q) ||
+        (m.maritalStatus || '').toLowerCase().includes(q) ||
+        (m.congregation || '').toLowerCase().includes(q) ||
         (digits.length >= 2 && normalizeDigits(m.phone).includes(digits))
       );
     });
-  }, [members, searchTerm, roleFilter]);
+  }, [sortedUniqueMembers, searchTerm, roleFilter, congregationFilter]);
 
   const familyGroups = useMemo(() => {
     const q = searchTerm.trim().toLowerCase();
     return families
       .map((family) => {
-        const famMembers = members.filter((m) => m.familyId === family.id);
+        const famMembers = sortedUniqueMembers.filter(
+          (m) => m.familyId === family.id,
+        );
         const primary =
           famMembers.find((m) => m.id === family.primaryMemberId) ||
           famMembers.find((m) => m.role === 'TITULAR');
@@ -190,7 +280,7 @@ export function MembersPage({
           group.members.some((m) => m.fullName.toLowerCase().includes(q))
         );
       });
-  }, [families, members, searchTerm]);
+  }, [families, sortedUniqueMembers, searchTerm]);
 
   const selectedFamilyMembers = useMemo(() => {
     if (!selectedMember) return [];
@@ -324,9 +414,135 @@ export function MembersPage({
     return { target, remaining, fam, isPrimary, nextPrimary };
   }, [deleteTarget, members, families]);
 
+  const resolvedPdfFilterKey =
+    pdfScopeMode === 'CONGREGATION' ? pdfCongregationKey : 'ALL';
+
+  const resolvedPdfCongregationLabel = useMemo(() => {
+    if (resolvedPdfFilterKey === 'ALL') return 'Todas';
+    if (resolvedPdfFilterKey === UNINFORMED_CONGREGATION_FILTER) {
+      return UNINFORMED_CONGREGATION_LABEL;
+    }
+    return (
+      congregationSummary.groups.find((g) => g.key === resolvedPdfFilterKey)
+        ?.label || resolvedPdfFilterKey
+    );
+  }, [resolvedPdfFilterKey, congregationSummary.groups]);
+
+  const pdfTargetMembersCount = useMemo(() => {
+    if (resolvedPdfFilterKey === 'ALL') return sortedUniqueMembers.length;
+    return sortedUniqueMembers.filter((m) =>
+      memberMatchesCongregationFilter(m.congregation, resolvedPdfFilterKey),
+    ).length;
+  }, [sortedUniqueMembers, resolvedPdfFilterKey]);
+
+  const openPdfExportModal = () => {
+    if (sortedUniqueMembers.length === 0) return;
+    setPdfError(null);
+    const firstOption =
+      congregationSummary.groups[0]?.key ||
+      (congregationSummary.uninformedCount > 0
+        ? UNINFORMED_CONGREGATION_FILTER
+        : '');
+    if (congregationFilter !== 'ALL') {
+      setPdfScopeMode('CONGREGATION');
+      setPdfCongregationKey(congregationFilter);
+    } else {
+      setPdfScopeMode('ALL');
+      setPdfCongregationKey(firstOption);
+    }
+    setShowPdfModal(true);
+  };
+
+  const handleConfirmGeneratePdf = () => {
+    if (isGeneratingPdf || pdfTargetMembersCount === 0) return;
+    setPdfError(null);
+    setIsGeneratingPdf(true);
+    try {
+      downloadMembersPdfReport(sortedUniqueMembers, families, {
+        congregationFilter: resolvedPdfFilterKey,
+        congregationLabel: resolvedPdfCongregationLabel,
+      });
+      setShowPdfModal(false);
+    } catch {
+      setPdfError(
+        'Não foi possível gerar o relatório em PDF. Tente novamente.',
+      );
+    } finally {
+      setIsGeneratingPdf(false);
+    }
+  };
+
+  const openStandardizeModal = () => {
+    setStandardizeError(null);
+    const firstMulti = congregationSummary.groups.find(
+      (g) => g.hasMultipleVariants,
+    );
+    if (firstMulti) {
+      setSelectedRawVariants(firstMulti.variants.map((v) => v.rawValue));
+      setStandardizeTargetName(firstMulti.label);
+    } else {
+      setSelectedRawVariants([]);
+      setStandardizeTargetName('');
+    }
+    setShowStandardizeModal(true);
+  };
+
+  const allRawVariants = useMemo(() => {
+    const list: Array<{ rawValue: string; count: number; groupKey: string }> =
+      [];
+    for (const group of congregationSummary.groups) {
+      for (const variant of group.variants) {
+        list.push({
+          rawValue: variant.rawValue,
+          count: variant.count,
+          groupKey: group.key,
+        });
+      }
+    }
+    return list;
+  }, [congregationSummary.groups]);
+
+  const membersMatchedForStandardize = useMemo(() => {
+    if (selectedRawVariants.length === 0) return [];
+    const selectedSet = new Set(selectedRawVariants);
+    return sortedUniqueMembers.filter((m) =>
+      selectedSet.has(normalizeCongregationSpaces(m.congregation)),
+    );
+  }, [sortedUniqueMembers, selectedRawVariants]);
+
+  const handleConfirmStandardize = async () => {
+    if (isStandardizing) return;
+    setStandardizeError(null);
+    const cleanTarget = normalizeCongregationSpaces(standardizeTargetName);
+    if (selectedRawVariants.length === 0) {
+      setStandardizeError(
+        'Selecione ao menos um nome de congregação para padronizar.',
+      );
+      return;
+    }
+    if (cleanTarget.length < 2) {
+      setStandardizeError(
+        'Informe o nome padronizado da congregação (mínimo 2 caracteres).',
+      );
+      return;
+    }
+
+    setIsStandardizing(true);
+    try {
+      await onStandardizeCongregations(membersMatchedForStandardize, cleanTarget);
+      setShowStandardizeModal(false);
+    } catch {
+      setStandardizeError(
+        'Não foi possível padronizar as congregações no Firestore.',
+      );
+    } finally {
+      setIsStandardizing(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
         <div className="space-y-1.5">
           <p className="text-xs font-medium text-[#D4AF37]">
             Secretaria · Registro Oficial
@@ -335,14 +551,33 @@ export function MembersPage({
             Membros e Famílias
           </h1>
           <p className="text-sm text-zinc-400">
-            Consulta, edição e gestão dos membros aprovados e seus núcleos familiares.
+            Listagem individual dos membros ativos aprovados, mantendo os vínculos familiares na ficha detalhada.
           </p>
         </div>
 
-        <div className="text-xs font-tabular text-zinc-400">
-          {members.length} membros · {families.length} famílias
+        <div className="flex flex-wrap items-center gap-3">
+          <span className="text-xs font-tabular text-zinc-400">
+            {sortedUniqueMembers.length} membros · {families.length} famílias
+          </span>
+          <button
+            type="button"
+            disabled={isGeneratingPdf || sortedUniqueMembers.length === 0}
+            onClick={openPdfExportModal}
+            className="inline-flex items-center gap-2 min-h-[44px] px-4 py-2.5 rounded-lg bg-[#D4AF37] hover:bg-[#E0BE4C] disabled:opacity-50 text-[#0A0A0D] text-xs font-bold tracking-wide uppercase transition-colors cursor-pointer shrink-0"
+          >
+            <FileDown className="w-4 h-4 shrink-0" />
+            <span>
+              {isGeneratingPdf ? 'Gerando PDF...' : 'GERAR RELATÓRIO EM PDF'}
+            </span>
+          </button>
         </div>
       </div>
+
+      {pdfError && (
+        <div className="p-3.5 rounded-lg bg-[#B91C1C]/15 border border-[#B91C1C]/50 text-xs text-red-200">
+          {pdfError}
+        </div>
+      )}
 
       {/* Alternância Membros / Famílias + Filtros */}
       <div className="bg-[#141419] border border-white/10 rounded-xl p-4 sm:p-5 space-y-4">
@@ -358,7 +593,7 @@ export function MembersPage({
               }`}
             >
               <Users className="w-3.5 h-3.5" />
-              <span>Membros ({members.length})</span>
+              <span>Membros ({sortedUniqueMembers.length})</span>
             </button>
             <button
               type="button"
@@ -373,10 +608,28 @@ export function MembersPage({
               <span>Famílias ({families.length})</span>
             </button>
           </div>
+
+          {viewTab === 'MEMBERS' && congregationSummary.groups.length > 0 && (
+            <button
+              type="button"
+              onClick={openStandardizeModal}
+              className="inline-flex items-center gap-2 min-h-[40px] px-3.5 py-2 rounded-lg border border-white/15 hover:border-[#D4AF37]/60 text-xs font-semibold text-zinc-200 hover:text-white transition-colors cursor-pointer"
+            >
+              <Building2 className="w-3.5 h-3.5 text-[#D4AF37]" />
+              <span>Padronizar congregações</span>
+              {multiVariantCount > 0 && (
+                <span className="font-tabular text-[#D4AF37]">
+                  ({multiVariantCount})
+                </span>
+              )}
+            </button>
+          )}
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-          <div className={`${viewTab === 'MEMBERS' ? 'md:col-span-2' : 'md:col-span-3'} relative`}>
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+          <div
+            className={`${viewTab === 'MEMBERS' ? 'md:col-span-6' : 'md:col-span-12'} relative`}
+          >
             <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="search"
@@ -384,7 +637,7 @@ export function MembersPage({
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder={
                 viewTab === 'MEMBERS'
-                  ? 'Pesquisar por nome, família ou telefone...'
+                  ? 'Pesquisar por nome completo, congregação, telefone ou estado civil...'
                   : 'Pesquisar por nome da família ou integrante...'
               }
               className="w-full min-h-[44px] pl-10 pr-4 py-2 text-sm text-white placeholder:text-zinc-500 bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
@@ -392,22 +645,48 @@ export function MembersPage({
           </div>
 
           {viewTab === 'MEMBERS' && (
-            <select
-              value={roleFilter}
-              onChange={(e) => setRoleFilter(e.target.value as RoleFilter)}
-              aria-label="Filtrar por vínculo familiar"
-              className="w-full min-h-[44px] px-3.5 py-2 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
-            >
-              <option value="TODOS">Todos os vínculos</option>
-              <option value="TITULAR">Titulares</option>
-              <option value="CONJUGE">Cônjuges</option>
-              <option value="FILHO">Filhos</option>
-            </select>
+            <>
+              <div className="md:col-span-3">
+                <select
+                  value={congregationFilter}
+                  onChange={(e) => setCongregationFilter(e.target.value)}
+                  aria-label="Filtrar por congregação"
+                  className="w-full min-h-[44px] px-3.5 py-2 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                >
+                  <option value="ALL">Todas as congregações</option>
+                  {congregationSummary.groups.map((group) => (
+                    <option key={group.key} value={group.key}>
+                      {group.label} ({group.totalCount})
+                    </option>
+                  ))}
+                  {congregationSummary.uninformedCount > 0 && (
+                    <option value={UNINFORMED_CONGREGATION_FILTER}>
+                      {UNINFORMED_CONGREGATION_LABEL} (
+                      {congregationSummary.uninformedCount})
+                    </option>
+                  )}
+                </select>
+              </div>
+
+              <div className="md:col-span-3">
+                <select
+                  value={roleFilter}
+                  onChange={(e) => setRoleFilter(e.target.value as RoleFilter)}
+                  aria-label="Filtrar por vínculo familiar"
+                  className="w-full min-h-[44px] px-3.5 py-2 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                >
+                  <option value="TODOS">Todos os integrantes</option>
+                  <option value="TITULAR">Titulares</option>
+                  <option value="CONJUGE">Cônjuges</option>
+                  <option value="FILHO">Filhos</option>
+                </select>
+              </div>
+            </>
           )}
         </div>
       </div>
 
-      {/* Lista de Membros ou Famílias */}
+      {/* Lista Individual de Membros ou Núcleos Familiares */}
       {viewTab === 'MEMBERS' ? (
         <section className="bg-[#141419] border border-white/10 rounded-xl overflow-hidden">
           {filteredMembers.length === 0 ? (
@@ -426,111 +705,163 @@ export function MembersPage({
                   <thead>
                     <tr className="border-b border-white/10 bg-[#0A0A0D] text-xs font-semibold text-zinc-400">
                       <th className="py-3.5 px-5">Nome completo</th>
-                      <th className="py-3.5 px-4">Vínculo</th>
-                      <th className="py-3.5 px-4">Família</th>
                       <th className="py-3.5 px-4">Nascimento</th>
-                      <th className="py-3.5 px-4">Telefone / WhatsApp</th>
+                      <th className="py-3.5 px-4">Telefone</th>
+                      <th className="py-3.5 px-4">Sexo</th>
                       <th className="py-3.5 px-4">Estado civil</th>
+                      <th className="py-3.5 px-4">Casamento</th>
                       <th className="py-3.5 px-5 text-right">Ações</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-white/10 text-sm">
-                    {filteredMembers.map((member) => (
-                      <tr
-                        key={member.id}
-                        className="hover:bg-white/[0.02] transition-colors"
-                      >
-                        <td className="py-3.5 px-5 font-semibold text-white">
-                          {member.fullName}
-                        </td>
-                        <td className="py-3.5 px-4 text-zinc-300">
-                          {ROLE_LABELS[member.role]}
-                        </td>
-                        <td className="py-3.5 px-4 text-zinc-300">
-                          {member.familyName}
-                        </td>
-                        <td className="py-3.5 px-4 font-tabular text-zinc-300">
-                          {formatDateBr(member.birthDate)}
-                        </td>
-                        <td className="py-3.5 px-4 font-tabular text-zinc-300">
-                          {member.phone || '—'}
-                        </td>
-                        <td className="py-3.5 px-4 text-zinc-300">
-                          {member.maritalStatus || '—'}
-                        </td>
-                        <td className="py-3.5 px-5 text-right">
-                          <div className="inline-flex items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => openMemberModal(member)}
-                              className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-white/15 hover:border-[#D4AF37]/60 text-xs font-semibold text-white transition-colors cursor-pointer"
-                            >
-                              <Eye className="w-3.5 h-3.5 text-[#D4AF37]" />
-                              Detalhes
-                            </button>
-                            {canDelete && (
+                    {filteredMembers.map((member) => {
+                      const memberFamily = familyById.get(member.familyId) ?? null;
+                      const genderLabel = formatGenderLabel(
+                        resolveMemberGender(member, memberFamily),
+                      );
+                      const marriageDate = getEffectiveMarriageDate(member);
+                      const hasCongregation = Boolean(
+                        normalizeCongregationSpaces(member.congregation),
+                      );
+
+                      return (
+                        <tr
+                          key={member.id}
+                          className="hover:bg-white/[0.02] transition-colors"
+                        >
+                          <td className="py-3.5 px-5">
+                            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                              <span className="font-semibold text-white">
+                                {member.fullName}
+                              </span>
+                              <span
+                                className={
+                                  hasCongregation
+                                    ? 'text-xs font-medium text-[#D4AF37]'
+                                    : 'text-xs text-zinc-500'
+                                }
+                              >
+                                · {formatCongregationDisplay(member.congregation)}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3.5 px-4 font-tabular text-zinc-300">
+                            {formatDateBr(member.birthDate)}
+                          </td>
+                          <td className="py-3.5 px-4 font-tabular text-zinc-300">
+                            {member.phone || '—'}
+                          </td>
+                          <td className="py-3.5 px-4 text-zinc-300">
+                            {genderLabel}
+                          </td>
+                          <td className="py-3.5 px-4 text-zinc-300">
+                            {member.maritalStatus || 'Não informado'}
+                          </td>
+                          <td className="py-3.5 px-4 font-tabular text-zinc-300">
+                            {marriageDate ? formatDateBr(marriageDate) : '—'}
+                          </td>
+                          <td className="py-3.5 px-5 text-right">
+                            <div className="inline-flex items-center gap-2">
                               <button
                                 type="button"
-                                aria-label={`Excluir ${member.fullName}`}
-                                onClick={() => {
-                                  setDeleteError(null);
-                                  setDeleteTarget({ kind: 'MEMBER', member });
-                                }}
-                                className="inline-flex items-center justify-center min-h-[36px] min-w-[36px] rounded-lg border border-[#B91C1C]/45 text-[#F87171] hover:bg-[#B91C1C]/15 transition-colors cursor-pointer"
+                                onClick={() => openMemberModal(member)}
+                                className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-white/15 hover:border-[#D4AF37]/60 text-xs font-semibold text-white transition-colors cursor-pointer"
                               >
-                                <Trash2 className="w-3.5 h-3.5" />
+                                <Eye className="w-3.5 h-3.5 text-[#D4AF37]" />
+                                Detalhes
                               </button>
-                            )}
-                          </div>
-                        </td>
-                      </tr>
-                    ))}
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  aria-label={`Excluir ${member.fullName}`}
+                                  onClick={() => {
+                                    setDeleteError(null);
+                                    setDeleteTarget({ kind: 'MEMBER', member });
+                                  }}
+                                  className="inline-flex items-center justify-center min-h-[36px] min-w-[36px] rounded-lg border border-[#B91C1C]/45 text-[#F87171] hover:bg-[#B91C1C]/15 transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
 
               <ul className="md:hidden divide-y divide-white/10">
-                {filteredMembers.map((member) => (
-                  <li key={member.id} className="p-4 space-y-2">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="min-w-0">
-                        <p className="text-xs text-[#D4AF37] font-medium">
-                          {ROLE_LABELS[member.role]} · {member.familyName}
-                        </p>
-                        <h2 className="text-sm font-bold text-white truncate mt-0.5">
-                          {member.fullName}
-                        </h2>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => openMemberModal(member)}
-                          className="min-h-[40px] px-3 rounded-lg border border-white/15 text-xs font-semibold text-white cursor-pointer"
-                        >
-                          Detalhes
-                        </button>
-                        {canDelete && (
+                {filteredMembers.map((member) => {
+                  const memberFamily = familyById.get(member.familyId) ?? null;
+                  const genderLabel = formatGenderLabel(
+                    resolveMemberGender(member, memberFamily),
+                  );
+                  const marriageDate = getEffectiveMarriageDate(member);
+                  const hasCongregation = Boolean(
+                    normalizeCongregationSpaces(member.congregation),
+                  );
+
+                  return (
+                    <li key={member.id} className="p-4 space-y-2">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                            <h2 className="text-sm font-bold text-white">
+                              {member.fullName}
+                            </h2>
+                            <span
+                              className={
+                                hasCongregation
+                                  ? 'text-xs font-medium text-[#D4AF37]'
+                                  : 'text-xs text-zinc-500'
+                              }
+                            >
+                              · {formatCongregationDisplay(member.congregation)}
+                            </span>
+                          </div>
+                          <p className="text-xs text-zinc-300 font-medium mt-0.5">
+                            {genderLabel} · {member.maritalStatus || 'Estado civil não informado'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
                           <button
                             type="button"
-                            aria-label={`Excluir ${member.fullName}`}
-                            onClick={() => {
-                              setDeleteError(null);
-                              setDeleteTarget({ kind: 'MEMBER', member });
-                            }}
-                            className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#B91C1C]/45 text-[#F87171] cursor-pointer"
+                            onClick={() => openMemberModal(member)}
+                            className="min-h-[40px] px-3 rounded-lg border border-white/15 text-xs font-semibold text-white cursor-pointer"
                           >
-                            <Trash2 className="w-4 h-4" />
+                            Detalhes
                           </button>
+                          {canDelete && (
+                            <button
+                              type="button"
+                              aria-label={`Excluir ${member.fullName}`}
+                              onClick={() => {
+                                setDeleteError(null);
+                                setDeleteTarget({ kind: 'MEMBER', member });
+                              }}
+                              className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-[#B91C1C]/45 text-[#F87171] cursor-pointer"
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-tabular text-zinc-400">
+                        <span>Nasc.: {formatDateBr(member.birthDate)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>Tel.: {member.phone || 'Não informado'}</span>
+                        {marriageDate && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>Casamento: {formatDateBr(marriageDate)}</span>
+                          </>
                         )}
                       </div>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-tabular text-zinc-400">
-                      <span>Nasc.: {formatDateBr(member.birthDate)}</span>
-                      <span aria-hidden="true">·</span>
-                      <span>Tel.: {member.phone || '—'}</span>
-                    </div>
-                  </li>
-                ))}
+                    </li>
+                  );
+                })}
               </ul>
             </>
           )}
@@ -868,15 +1199,17 @@ export function MembersPage({
                   </div>
                   <div>
                     <label className="block text-xs text-zinc-400 mb-1">
-                      Congregação
+                      Congregação (texto livre)
                     </label>
                     <input
                       type="text"
+                      maxLength={120}
+                      placeholder="Digite livremente a congregação (opcional)"
                       value={formState.congregation}
                       onChange={(e) =>
                         setFormState((p) => ({ ...p, congregation: e.target.value }))
                       }
-                      className="w-full min-h-[44px] px-3 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                      className="w-full min-h-[44px] px-3 text-sm text-white placeholder:text-zinc-500 bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
                     />
                   </div>
                   {formState.maritalStatus === 'Casado(a)' && (
@@ -914,27 +1247,39 @@ export function MembersPage({
                       </dd>
                     </div>
                     <div>
+                      <dt className="text-xs text-zinc-400">Sexo</dt>
+                      <dd className="text-white mt-0.5">
+                        {formatGenderLabel(
+                          resolveMemberGender(selectedMember, selectedFamily),
+                        )}
+                      </dd>
+                    </div>
+                    <div>
                       <dt className="text-xs text-zinc-400">Estado civil</dt>
                       <dd className="text-white mt-0.5">
                         {selectedMember.maritalStatus || 'Não informado'}
                       </dd>
                     </div>
-                    {selectedMember.marriageDate && (
+                    <div>
+                      <dt className="text-xs text-zinc-400">Vínculo familiar</dt>
+                      <dd className="text-white mt-0.5">
+                        {ROLE_LABELS[selectedMember.role]}
+                      </dd>
+                    </div>
+                    {getEffectiveMarriageDate(selectedMember) && (
                       <div>
                         <dt className="text-xs text-zinc-400">Data de casamento</dt>
                         <dd className="font-tabular text-white mt-0.5">
-                          {formatDateBr(selectedMember.marriageDate)}
+                          {formatDateBr(getEffectiveMarriageDate(selectedMember))}
                         </dd>
                       </div>
                     )}
-                    {selectedMember.congregation && (
-                      <div className="sm:col-span-2">
-                        <dt className="text-xs text-zinc-400">Congregação</dt>
-                        <dd className="text-white mt-0.5">
-                          {selectedMember.congregation}
-                        </dd>
-                      </div>
-                    )}
+                    <div className="sm:col-span-2">
+                      <dt className="text-xs text-zinc-400">Congregação</dt>
+                      <dd className="text-white mt-0.5">
+                        {formatCongregationDisplay(selectedMember.congregation)}
+                      </dd>
+                    </div>
                   </dl>
 
                   <div className="space-y-3">
@@ -1223,6 +1568,297 @@ export function MembersPage({
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 {isDeleting ? 'Excluindo...' : 'Confirmar exclusão'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Modal de Emissão de Relatório PDF (Geral ou por Congregação) */}
+      {showPdfModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pdf-report-modal-title"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div className="w-full sm:max-w-lg bg-[#141419] border border-white/15 rounded-t-2xl sm:rounded-xl overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 bg-[#0A0A0D] border-b border-white/10 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <FileDown className="w-5 h-5 text-[#D4AF37] shrink-0" />
+                <h2
+                  id="pdf-report-modal-title"
+                  className="text-base font-bold text-white truncate"
+                >
+                  Gerar Relatório de Membros em PDF
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPdfModal(false)}
+                aria-label="Fechar janela de PDF"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-white/15 text-zinc-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="space-y-2.5">
+                <label className="flex items-start gap-3 p-3.5 rounded-lg bg-[#0A0A0D] border border-white/10 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="pdf-scope"
+                    checked={pdfScopeMode === 'ALL'}
+                    onChange={() => setPdfScopeMode('ALL')}
+                    className="mt-0.5 accent-[#D4AF37]"
+                  />
+                  <div className="text-xs sm:text-sm">
+                    <p className="font-semibold text-white">
+                      Relatório geral de membros
+                    </p>
+                    <p className="text-xs text-zinc-400 mt-0.5">
+                      Inclui todos os {sortedUniqueMembers.length} membros ativos em ordem alfabética.
+                    </p>
+                  </div>
+                </label>
+
+                <label className="flex items-start gap-3 p-3.5 rounded-lg bg-[#0A0A0D] border border-white/10 cursor-pointer">
+                  <input
+                    type="radio"
+                    name="pdf-scope"
+                    checked={pdfScopeMode === 'CONGREGATION'}
+                    onChange={() => {
+                      setPdfScopeMode('CONGREGATION');
+                      if (!pdfCongregationKey) {
+                        const first =
+                          congregationSummary.groups[0]?.key ||
+                          (congregationSummary.uninformedCount > 0
+                            ? UNINFORMED_CONGREGATION_FILTER
+                            : '');
+                        setPdfCongregationKey(first);
+                      }
+                    }}
+                    className="mt-0.5 accent-[#D4AF37]"
+                  />
+                  <div className="flex-1 min-w-0 text-xs sm:text-sm space-y-2">
+                    <div>
+                      <p className="font-semibold text-white">
+                        Filtrar por congregação específica
+                      </p>
+                      <p className="text-xs text-zinc-400 mt-0.5">
+                        Lista apenas os membros pertencentes à congregação selecionada.
+                      </p>
+                    </div>
+                    {pdfScopeMode === 'CONGREGATION' && (
+                      <select
+                        value={pdfCongregationKey}
+                        onChange={(e) => setPdfCongregationKey(e.target.value)}
+                        aria-label="Selecionar congregação para o relatório PDF"
+                        className="w-full min-h-[42px] px-3 py-2 text-xs sm:text-sm text-white bg-[#141419] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                      >
+                        {congregationSummary.groups.map((group) => (
+                          <option key={group.key} value={group.key}>
+                            {group.label} ({group.totalCount})
+                          </option>
+                        ))}
+                        {congregationSummary.uninformedCount > 0 && (
+                          <option value={UNINFORMED_CONGREGATION_FILTER}>
+                            {UNINFORMED_CONGREGATION_LABEL} (
+                            {congregationSummary.uninformedCount})
+                          </option>
+                        )}
+                      </select>
+                    )}
+                  </div>
+                </label>
+              </div>
+
+              <p className="text-xs text-zinc-400 font-tabular">
+                Total que será exportado no PDF:{' '}
+                <strong className="text-[#D4AF37]">{pdfTargetMembersCount}</strong>{' '}
+                {pdfTargetMembersCount === 1 ? 'membro ativo' : 'membros ativos'}.
+              </p>
+            </div>
+
+            <div className="px-5 py-4 bg-[#0A0A0D] border-t border-white/10 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setShowPdfModal(false)}
+                className="min-h-[42px] px-4 py-2 rounded-lg border border-white/15 text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isGeneratingPdf || pdfTargetMembersCount === 0}
+                onClick={handleConfirmGeneratePdf}
+                className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#E0BE4C] disabled:opacity-50 text-[#0A0A0D] text-xs font-bold cursor-pointer"
+              >
+                <FileDown className="w-4 h-4" />
+                {isGeneratingPdf ? 'Gerando PDF...' : 'Baixar PDF'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Padronização de Nomes de Congregações pela Secretaria */}
+      {showStandardizeModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="standardize-congregation-title"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div className="w-full sm:max-w-xl bg-[#141419] border border-white/15 rounded-t-2xl sm:rounded-xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 bg-[#0A0A0D] border-b border-white/10 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Building2 className="w-5 h-5 text-[#D4AF37] shrink-0" />
+                <h2
+                  id="standardize-congregation-title"
+                  className="text-base font-bold text-white truncate"
+                >
+                  Padronizar Nomes de Congregações
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowStandardizeModal(false)}
+                aria-label="Fechar janela de padronização"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-white/15 text-zinc-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-4">
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                Selecione os nomes digitados pelos membros que representam a mesma congregação
+                e informe abaixo o nome oficial desejado. Os vínculos familiares não são alterados.
+              </p>
+
+              {standardizeError && (
+                <div className="p-3 rounded-lg bg-[#B91C1C]/15 border border-[#B91C1C]/50 text-xs text-red-200">
+                  {standardizeError}
+                </div>
+              )}
+
+              {multiVariantCount > 0 && (
+                <div className="space-y-2">
+                  <p className="text-xs font-semibold text-[#D4AF37]">
+                    Variações equivalentes detectadas (maiúsculas/minúsculas ou acentos)
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {congregationSummary.groups
+                      .filter((g) => g.hasMultipleVariants)
+                      .map((group) => (
+                        <button
+                          key={group.key}
+                          type="button"
+                          onClick={() => {
+                            setSelectedRawVariants(
+                              group.variants.map((v) => v.rawValue),
+                            );
+                            setStandardizeTargetName(group.label);
+                          }}
+                          className="min-h-[34px] px-3 py-1.5 rounded-lg border border-[#D4AF37]/45 bg-[#D4AF37]/10 text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/20 cursor-pointer"
+                        >
+                          {group.label} ({group.variants.length} grafias)
+                        </button>
+                      ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                <p className="text-xs font-semibold text-zinc-300">
+                  Grafias encontradas nos membros ativos
+                </p>
+                <ul className="max-h-52 overflow-y-auto divide-y divide-white/10 border border-white/10 rounded-lg bg-[#0A0A0D]">
+                  {allRawVariants.map((item) => {
+                    const checked = selectedRawVariants.includes(item.rawValue);
+                    return (
+                      <li key={item.rawValue}>
+                        <label className="flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs sm:text-sm cursor-pointer hover:bg-white/[0.02]">
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={(e) => {
+                                setSelectedRawVariants((prev) => {
+                                  if (e.target.checked) {
+                                    const next = [...prev, item.rawValue];
+                                    if (!standardizeTargetName.trim()) {
+                                      setStandardizeTargetName(item.rawValue);
+                                    }
+                                    return next;
+                                  }
+                                  return prev.filter((v) => v !== item.rawValue);
+                                });
+                              }}
+                              className="h-4 w-4 rounded accent-[#D4AF37] shrink-0"
+                            />
+                            <span className="text-white truncate">
+                              {item.rawValue}
+                            </span>
+                          </span>
+                          <span className="text-xs font-tabular text-zinc-400 shrink-0">
+                            {item.count} {item.count === 1 ? 'membro' : 'membros'}
+                          </span>
+                        </label>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+
+              <div>
+                <label
+                  htmlFor="standardize-target-input"
+                  className="block text-xs font-semibold text-zinc-300 mb-1.5"
+                >
+                  Nome padronizado de destino *
+                </label>
+                <input
+                  id="standardize-target-input"
+                  type="text"
+                  maxLength={120}
+                  value={standardizeTargetName}
+                  onChange={(e) => setStandardizeTargetName(e.target.value)}
+                  placeholder="Ex.: Congregação Central"
+                  className="w-full min-h-[44px] px-3.5 text-sm text-white placeholder:text-zinc-500 bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                />
+              </div>
+
+              <p className="text-xs text-zinc-400 font-tabular">
+                Membros alcançados pelas grafias selecionadas:{' '}
+                <strong className="text-white">
+                  {membersMatchedForStandardize.length}
+                </strong>
+                .
+              </p>
+            </div>
+
+            <div className="px-5 py-4 bg-[#0A0A0D] border-t border-white/10 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => setShowStandardizeModal(false)}
+                className="min-h-[42px] px-4 py-2 rounded-lg border border-white/15 text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={
+                  isStandardizing ||
+                  selectedRawVariants.length === 0 ||
+                  normalizeCongregationSpaces(standardizeTargetName).length < 2
+                }
+                onClick={() => void handleConfirmStandardize()}
+                className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#E0BE4C] disabled:opacity-50 text-[#0A0A0D] text-xs font-bold cursor-pointer"
+              >
+                <Check className="w-4 h-4" />
+                {isStandardizing ? 'Padronizando...' : 'Aplicar padronização'}
               </button>
             </div>
           </div>

@@ -94,6 +94,7 @@ export function SubmissionsPage({
     fullName: '',
     birthDate: '',
     phone: '',
+    congregation: '',
   });
   const [editChildren, setEditChildren] = useState<SubmissionPersonInput[]>([]);
   const [approvalGender, setApprovalGender] = useState<TitularGender>('MASCULINO');
@@ -106,12 +107,16 @@ export function SubmissionsPage({
       if (!q) return true;
       const inPrimary =
         sub.primary.fullName.toLowerCase().includes(q) ||
-        sub.primary.phone.toLowerCase().includes(q);
+        sub.primary.phone.toLowerCase().includes(q) ||
+        (sub.congregation || '').toLowerCase().includes(q);
       const inSpouse =
         sub.spouse?.fullName.toLowerCase().includes(q) ||
-        sub.spouse?.phone.toLowerCase().includes(q);
-      const inChildren = sub.children.some((c) =>
-        c.fullName.toLowerCase().includes(q),
+        sub.spouse?.phone.toLowerCase().includes(q) ||
+        (sub.spouse?.congregation || '').toLowerCase().includes(q);
+      const inChildren = sub.children.some(
+        (c) =>
+          c.fullName.toLowerCase().includes(q) ||
+          (c.congregation || '').toLowerCase().includes(q),
       );
       return (
         inPrimary ||
@@ -160,10 +165,12 @@ export function SubmissionsPage({
     setEditHasSpouse(Boolean(sub.spouse));
     setEditSpouse(
       sub.spouse
-        ? { ...sub.spouse }
-        : { fullName: '', birthDate: '', phone: '' },
+        ? { ...sub.spouse, congregation: sub.spouse.congregation ?? '' }
+        : { fullName: '', birthDate: '', phone: '', congregation: '' },
     );
-    setEditChildren(sub.children.map((c) => ({ ...c })));
+    setEditChildren(
+      sub.children.map((c) => ({ ...c, congregation: c.congregation ?? '' })),
+    );
     setShowRejectInput(false);
     setShowDeleteConfirm(false);
     setModalError(null);
@@ -214,12 +221,14 @@ export function SubmissionsPage({
                 fullName: editSpouse.fullName.trim(),
                 birthDate: editSpouse.birthDate,
                 phone: editSpouse.phone.trim(),
+                congregation: editSpouse.congregation?.trim() || undefined,
               }
             : undefined,
           children: editChildren.map((c) => ({
             fullName: c.fullName.trim(),
             birthDate: c.birthDate,
             phone: c.phone.trim(),
+            congregation: c.congregation?.trim() || undefined,
           })),
         },
       );
@@ -400,6 +409,12 @@ export function SubmissionsPage({
                         ·
                       </span>
                       <span>{sub.primary.maritalStatus}</span>
+                      <span aria-hidden="true" className="text-zinc-600">
+                        ·
+                      </span>
+                      <span className={sub.congregation ? 'text-[#D4AF37]' : 'text-zinc-500'}>
+                        {sub.congregation || 'Não informada'}
+                      </span>
                       {sub.spouse && (
                         <>
                           <span aria-hidden="true" className="text-zinc-600">
@@ -654,6 +669,21 @@ export function SubmissionsPage({
                             }
                             className="w-full min-h-[44px] px-3 text-sm font-tabular text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
                           />
+                          <div className="sm:col-span-2">
+                            <input
+                              type="text"
+                              maxLength={120}
+                              placeholder="Congregação do cônjuge (opcional)"
+                              value={editSpouse.congregation ?? ''}
+                              onChange={(e) =>
+                                setEditSpouse((p) => ({
+                                  ...p,
+                                  congregation: e.target.value,
+                                }))
+                              }
+                              className="w-full min-h-[44px] px-3 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                            />
+                          </div>
                         </div>
                       )}
                     </div>
@@ -671,7 +701,7 @@ export function SubmissionsPage({
                           onClick={() =>
                             setEditChildren((prev) => [
                               ...prev,
-                              { fullName: '', birthDate: '', phone: '' },
+                              { fullName: '', birthDate: '', phone: '', congregation: '' },
                             ])
                           }
                           className="inline-flex items-center gap-1 text-xs font-semibold text-[#D4AF37] cursor-pointer"
@@ -743,6 +773,20 @@ export function SubmissionsPage({
                             className="w-full min-h-[42px] px-3 text-sm font-tabular text-white bg-[#141419] border border-white/15 rounded-lg"
                           />
                         </div>
+                        <input
+                          type="text"
+                          maxLength={120}
+                          placeholder="Congregação do filho(a) (opcional)"
+                          value={child.congregation ?? ''}
+                          onChange={(e) =>
+                            setEditChildren((prev) =>
+                              prev.map((c, i) =>
+                                i === idx ? { ...c, congregation: e.target.value } : c,
+                              ),
+                            )
+                          }
+                          className="w-full min-h-[42px] px-3 text-sm text-white bg-[#141419] border border-white/15 rounded-lg"
+                        />
                       </div>
                     ))}
                   </div>
@@ -782,14 +826,12 @@ export function SubmissionsPage({
                             : ''}
                         </dd>
                       </div>
-                      {selectedSubmission.congregation && (
-                        <div className="sm:col-span-2">
-                          <dt className="text-xs text-zinc-400">Congregação</dt>
-                          <dd className="text-white mt-0.5">
-                            {selectedSubmission.congregation}
-                          </dd>
-                        </div>
-                      )}
+                      <div className="sm:col-span-2">
+                        <dt className="text-xs text-zinc-400">Congregação</dt>
+                        <dd className="text-white mt-0.5">
+                          {selectedSubmission.congregation || 'Não informada'}
+                        </dd>
+                      </div>
                     </dl>
 
                     {selectedSubmission.status === 'PENDENTE' && (
@@ -843,6 +885,12 @@ export function SubmissionsPage({
                             {selectedSubmission.spouse.phone || '—'}
                           </dd>
                         </div>
+                        <div>
+                          <dt className="text-xs text-zinc-400">Congregação</dt>
+                          <dd className="text-white mt-0.5">
+                            {selectedSubmission.spouse.congregation || 'Não informada'}
+                          </dd>
+                        </div>
                       </dl>
                     </div>
                   )}
@@ -860,9 +908,14 @@ export function SubmissionsPage({
                             key={idx}
                             className="px-4 py-3 bg-[#0A0A0D] flex flex-wrap items-center justify-between gap-2 text-sm"
                           >
-                            <span className="font-medium text-white">
-                              {child.fullName}
-                            </span>
+                            <div className="min-w-0">
+                              <span className="font-medium text-white">
+                                {child.fullName}
+                              </span>
+                              <span className="block text-xs text-zinc-400 mt-0.5">
+                                Congregação: {child.congregation || 'Não informada'}
+                              </span>
+                            </div>
                             <span className="text-xs font-tabular text-zinc-400">
                               Nasc.: {formatDateBr(child.birthDate)}
                               {child.phone ? ` · ${child.phone}` : ''}

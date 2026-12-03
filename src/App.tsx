@@ -32,6 +32,7 @@ import {
   rejectSubmission,
   removeAuthorizedAdmin,
   saveChurchSettings,
+  standardizeCongregationNames,
   submitPublicRegistration,
   subscribeAdmins,
   subscribeAuditLogs,
@@ -606,6 +607,19 @@ export default function App() {
                   adminProfile,
                 );
                 showToast('Nome da família atualizado preservando todos os vínculos.');
+              }}
+              onStandardizeCongregations={async (targetMembers, targetName) => {
+                const updated = await standardizeCongregationNames(
+                  targetMembers,
+                  targetName,
+                  adminProfile,
+                );
+                if (updated > 0) {
+                  showToast(
+                    `Congregação padronizada em ${updated} ${updated === 1 ? 'membro' : 'membros'}.`,
+                  );
+                }
+                return updated;
               }}
               onDeleteMember={async (member, famMembers) => {
                 await deleteIndividualMember(member, famMembers, adminProfile);

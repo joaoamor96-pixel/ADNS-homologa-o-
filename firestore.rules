@@ -433,16 +433,42 @@ service cloud.firestore {
         && incoming().createdByUid == existing().createdByUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'familyName',
-          'primaryMemberId',
-          'spouseName',
-          'marriageDate',
-          'childrenCount',
-          'updatedAt'
-        ]);
+        && existsAfter(/databases/$(database)/documents/members/$(incoming().primaryMemberId))
+        && getAfter(/databases/$(database)/documents/members/$(incoming().primaryMemberId)).data.familyId == familyId
+        && getAfter(/databases/$(database)/documents/members/$(incoming().primaryMemberId)).data.role == 'TITULAR'
+        && getAfter(/databases/$(database)/documents/members/$(incoming().primaryMemberId)).data.familyName == incoming().familyName
+        && (
+          // Ação: Alteração simples apenas do nome da família mantendo consistência com o titular
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'familyName',
+            'updatedAt'
+          ])
+          // Ação: Atualização estrutural (primaryMemberId, spouseName, childrenCount, marriageDate) exige atualização atômica do titular
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'familyName',
+              'primaryMemberId',
+              'spouseName',
+              'marriageDate',
+              'childrenCount',
+              'updatedAt'
+            ])
+            && getAfter(/databases/$(database)/documents/members/$(incoming().primaryMemberId)).data.updatedAt == request.time
+          )
+        );
 
-      allow delete: if isValidId(familyId) && isAdminGeral();
+      allow delete: if isValidId(familyId) && (
+        isAdminGeral()
+        || (
+          isAuthorizedAdmin()
+          && existing().childrenCount == 0
+          && existing().spouseName == ''
+          && exists(/databases/$(database)/documents/members/$(existing().primaryMemberId))
+          && get(/databases/$(database)/documents/members/$(existing().primaryMemberId)).data.familyId == familyId
+          && existsAfter(/databases/$(database)/documents/members/$(existing().primaryMemberId))
+          && getAfter(/databases/$(database)/documents/members/$(existing().primaryMemberId)).data.familyId != familyId
+        )
+      );
     }
 
     // Membros aprovados
@@ -462,23 +488,99 @@ service cloud.firestore {
       allow update: if isValidId(memberId)
         && isAuthorizedAdmin()
         && isValidMember(incoming())
-        && incoming().familyId == existing().familyId
         && incoming().sourceSubmissionId == existing().sourceSubmissionId
         && incoming().approvedByUid == existing().approvedByUid
         && incoming().approvedByEmail == existing().approvedByEmail
         && incoming().approvedAt == existing().approvedAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly([
-          'familyName',
-          'role',
-          'fullName',
-          'birthDate',
-          'phone',
-          'maritalStatus',
-          'marriageDate',
-          'congregation',
-          'updatedAt'
-        ]);
+        && (
+          // Ação: Edição cadastral na mesma família
+          (
+            incoming().familyId == existing().familyId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'familyName',
+              'role',
+              'fullName',
+              'birthDate',
+              'phone',
+              'maritalStatus',
+              'marriageDate',
+              'congregation',
+              'updatedAt'
+            ])
+          )
+          // Ação: Transferência familiar atômica (fluxos separados de vinculação e desvinculação)
+          || (
+            incoming().familyId != existing().familyId
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'familyId',
+              'familyName',
+              'role',
+              'marriageDate',
+              'updatedAt'
+            ])
+            && exists(/databases/$(database)/documents/families/$(existing().familyId))
+            && existsAfter(/databases/$(database)/documents/families/$(incoming().familyId))
+            && getAfter(/databases/$(database)/documents/families/$(incoming().familyId)).data.updatedAt == request.time
+            && getAfter(/databases/$(database)/documents/families/$(incoming().familyId)).data.familyName == incoming().familyName
+            && (
+              // Fluxo 1: Vinculação (CONJUGE ou FILHO) — exige origem individual absorvida/excluída na mesma transação
+              (
+                incoming().role in ['CONJUGE', 'FILHO']
+                && !existsAfter(/databases/$(database)/documents/families/$(existing().familyId))
+                && get(/databases/$(database)/documents/families/$(existing().familyId)).data.primaryMemberId == memberId
+                && get(/databases/$(database)/documents/families/$(existing().familyId)).data.spouseName == ''
+                && get(/databases/$(database)/documents/families/$(existing().familyId)).data.childrenCount == 0
+                && exists(/databases/$(database)/documents/families/$(incoming().familyId))
+                && get(/databases/$(database)/documents/families/$(incoming().familyId)).data.primaryMemberId != memberId
+                && getAfter(/databases/$(database)/documents/families/$(incoming().familyId)).data.primaryMemberId != memberId
+                && (
+                  (
+                    incoming().role == 'FILHO'
+                    && incoming().marriageDate == existing().marriageDate
+                    && getAfter(/databases/$(database)/documents/families/$(incoming().familyId)).data.childrenCount == get(/databases/$(database)/documents/families/$(incoming().familyId)).data.childrenCount + 1
+                  )
+                  || (
+                    incoming().role == 'CONJUGE'
+                    && incoming().maritalStatus == 'Casado(a)'
+                    && get(/databases/$(database)/documents/families/$(incoming().familyId)).data.spouseName == ''
+                    && getAfter(/databases/$(database)/documents/families/$(incoming().familyId)).data.spouseName == incoming().fullName
+                    && getAfter(/databases/$(database)/documents/families/$(incoming().familyId)).data.marriageDate == incoming().marriageDate
+                    && exists(/databases/$(database)/documents/members/$(get(/databases/$(database)/documents/families/$(incoming().familyId)).data.primaryMemberId))
+                    && get(/databases/$(database)/documents/members/$(get(/databases/$(database)/documents/families/$(incoming().familyId)).data.primaryMemberId)).data.maritalStatus == 'Casado(a)'
+                    && existsAfter(/databases/$(database)/documents/members/$(get(/databases/$(database)/documents/families/$(incoming().familyId)).data.primaryMemberId))
+                    && getAfter(/databases/$(database)/documents/members/$(get(/databases/$(database)/documents/families/$(incoming().familyId)).data.primaryMemberId)).data.marriageDate == incoming().marriageDate
+                  )
+                )
+              )
+              // Fluxo 2: Desvinculação (TITULAR) — cria nova família individual e mantém origem ativa e atualizada
+              || (
+                incoming().role == 'TITULAR'
+                && incoming().marriageDate == existing().marriageDate
+                && !exists(/databases/$(database)/documents/families/$(incoming().familyId))
+                && getAfter(/databases/$(database)/documents/families/$(incoming().familyId)).data.primaryMemberId == memberId
+                && getAfter(/databases/$(database)/documents/families/$(incoming().familyId)).data.spouseName == ''
+                && getAfter(/databases/$(database)/documents/families/$(incoming().familyId)).data.childrenCount == 0
+                && getAfter(/databases/$(database)/documents/families/$(incoming().familyId)).data.createdAt == request.time
+                && existsAfter(/databases/$(database)/documents/families/$(existing().familyId))
+                && getAfter(/databases/$(database)/documents/families/$(existing().familyId)).data.updatedAt == request.time
+                && getAfter(/databases/$(database)/documents/families/$(existing().familyId)).data.primaryMemberId != memberId
+                && (existing().role != 'CONJUGE' || getAfter(/databases/$(database)/documents/families/$(existing().familyId)).data.spouseName == '')
+                && (
+                  existing().role != 'FILHO'
+                  || (
+                    get(/databases/$(database)/documents/families/$(existing().familyId)).data.childrenCount == 0
+                    && getAfter(/databases/$(database)/documents/families/$(existing().familyId)).data.childrenCount == 0
+                  )
+                  || (
+                    get(/databases/$(database)/documents/families/$(existing().familyId)).data.childrenCount > 0
+                    && getAfter(/databases/$(database)/documents/families/$(existing().familyId)).data.childrenCount == get(/databases/$(database)/documents/families/$(existing().familyId)).data.childrenCount - 1
+                  )
+                )
+              )
+            )
+          )
+        );
 
       allow delete: if isValidId(memberId) && isAdminGeral();
 

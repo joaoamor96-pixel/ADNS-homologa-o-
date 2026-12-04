@@ -54,6 +54,7 @@ import {
 } from '../utils/familyNameUtils';
 import {
   getEffectiveFamilyMarriageDate,
+  resolveSpouseMarriageDateForLink,
   validateFamilyLinkEligibility,
   type LinkableFamilyRole,
 } from '../utils/familyLinkUtils';
@@ -943,6 +944,16 @@ export async function updateMemberRecord(
       const siblingSnaps = await Promise.all(
         siblingMembers.map((sib) => tx.get(doc(db, 'members', sib.id))),
       );
+      const famPrimaryIdBefore =
+        familySnap && familySnap.exists() && typeof familySnap.data().primaryMemberId === 'string'
+          ? familySnap.data().primaryMemberId
+          : '';
+      const extraPrimarySnap =
+        famPrimaryIdBefore &&
+        famPrimaryIdBefore !== member.id &&
+        !siblingSnaps.some((s) => s.id === famPrimaryIdBefore)
+          ? await tx.get(doc(db, 'members', famPrimaryIdBefore))
+          : null;
 
       tx.update(memberRef, {
         familyName: nextFamilyName,
@@ -955,6 +966,8 @@ export async function updateMemberRecord(
         congregation: normalizeCongregationSpaces(updates.congregation),
         updatedAt: serverTimestamp(),
       });
+
+      const updatedSiblingIds = new Set<string>();
 
       if (familySnap && familySnap.exists() && familyRef) {
         const famData = familySnap.data();
@@ -987,16 +1000,46 @@ export async function updateMemberRecord(
           familyPatch.primaryMemberId = member.id;
         }
 
+        const hasStructuralFamilyChange =
+          'primaryMemberId' in familyPatch ||
+          'spouseName' in familyPatch ||
+          'marriageDate' in familyPatch ||
+          'childrenCount' in familyPatch;
+
         if (Object.keys(familyPatch).length > 0) {
           tx.update(familyRef, {
             ...familyPatch,
             updatedAt: serverTimestamp(),
           });
+
+          const effectivePrimaryId =
+            typeof familyPatch.primaryMemberId === 'string'
+              ? familyPatch.primaryMemberId
+              : famPrimaryIdBefore;
+
+          if (hasStructuralFamilyChange && effectivePrimaryId && effectivePrimaryId !== member.id) {
+            const primarySnap =
+              siblingSnaps.find((s) => s.id === effectivePrimaryId) || extraPrimarySnap;
+            if (primarySnap && primarySnap.exists()) {
+              const primaryUpdate: Record<string, unknown> = {
+                updatedAt: serverTimestamp(),
+              };
+              if (primarySnap.data().familyName !== nextFamilyName) {
+                primaryUpdate.familyName = nextFamilyName;
+              }
+              tx.update(primarySnap.ref, primaryUpdate);
+              updatedSiblingIds.add(primarySnap.id);
+            }
+          }
         }
       }
 
       for (const sibSnap of siblingSnaps) {
-        if (sibSnap.exists() && sibSnap.data().familyName !== nextFamilyName) {
+        if (
+          !updatedSiblingIds.has(sibSnap.id) &&
+          sibSnap.exists() &&
+          sibSnap.data().familyName !== nextFamilyName
+        ) {
           tx.update(sibSnap.ref, {
             familyName: nextFamilyName,
             updatedAt: serverTimestamp(),
@@ -1161,7 +1204,7 @@ export async function syncExistingFamilyNames(
   admin: AuthenticatedAdminProfile,
 ): Promise<number> {
   type PendingOp = (batch: WriteBatch) => void;
-  const ops: PendingOp[] = [];
+  const familyOpGroups: PendingOp[][] = [];
   let updatedFamiliesCount = 0;
 
   for (const family of families) {
@@ -1180,9 +1223,10 @@ export async function syncExistingFamilyNames(
     if (!familyNeedsUpdate && membersNeedingUpdate.length === 0) continue;
 
     updatedFamiliesCount += 1;
+    const group: PendingOp[] = [];
 
     if (familyNeedsUpdate) {
-      ops.push((batch) => {
+      group.push((batch) => {
         batch.update(doc(db, 'families', family.id), {
           familyName: expectedFamilyName,
           updatedAt: serverTimestamp(),
@@ -1191,7 +1235,7 @@ export async function syncExistingFamilyNames(
     }
 
     for (const m of membersNeedingUpdate) {
-      ops.push((batch) => {
+      group.push((batch) => {
         batch.update(doc(db, 'members', m.id), {
           familyName: expectedFamilyName,
           updatedAt: serverTimestamp(),
@@ -1199,7 +1243,7 @@ export async function syncExistingFamilyNames(
       });
     }
 
-    ops.push((batch) => {
+    group.push((batch) => {
       addAuditLogToBatch(
         batch,
         {
@@ -1212,19 +1256,29 @@ export async function syncExistingFamilyNames(
         admin,
       );
     });
+
+    familyOpGroups.push(group);
   }
 
-  if (ops.length === 0) return 0;
+  if (familyOpGroups.length === 0) return 0;
 
   const CHUNK_SIZE = 350;
   try {
-    for (let i = 0; i < ops.length; i += CHUNK_SIZE) {
-      const batch = writeBatch(db);
-      const chunk = ops.slice(i, i + CHUNK_SIZE);
-      for (const apply of chunk) {
-        apply(batch);
+    let currentBatch = writeBatch(db);
+    let currentCount = 0;
+    for (const group of familyOpGroups) {
+      if (currentCount > 0 && currentCount + group.length > CHUNK_SIZE) {
+        await currentBatch.commit();
+        currentBatch = writeBatch(db);
+        currentCount = 0;
       }
-      await batch.commit();
+      for (const apply of group) {
+        apply(currentBatch);
+        currentCount += 1;
+      }
+    }
+    if (currentCount > 0) {
+      await currentBatch.commit();
     }
     return updatedFamiliesCount;
   } catch (error) {
@@ -1345,6 +1399,17 @@ export async function deleteIndividualMember(
       const remainingSnaps = await Promise.all(
         remaining.map((r) => tx.get(doc(db, 'members', r.id))),
       );
+      const famPrimaryId =
+        familySnap && familySnap.exists() && typeof familySnap.data().primaryMemberId === 'string'
+          ? familySnap.data().primaryMemberId
+          : '';
+      const extraPrimarySnap =
+        remaining.length > 0 &&
+        famPrimaryId &&
+        famPrimaryId !== member.id &&
+        !remainingSnaps.some((s) => s.id === famPrimaryId)
+          ? await tx.get(doc(db, 'members', famPrimaryId))
+          : null;
 
       tx.delete(memberRef);
 
@@ -1393,26 +1458,36 @@ export async function deleteIndividualMember(
             });
 
             summaryText = `Titular ${member.fullName} excluído individualmente de ${member.familyName}. ${nextPrimary.fullName} assumiu como titular (${promotedFamilyName}) e ${remaining.length} ${remaining.length === 1 ? 'integrante foi preservado' : 'integrantes foram preservados'}.`;
-          } else if (member.role === 'CONJUGE') {
-            const remainingChildren = remaining.filter(
-              (m) => m.role === 'FILHO',
-            ).length;
-            tx.update(familyRef, {
-              spouseName: '',
-              marriageDate: '',
-              childrenCount: remainingChildren,
-              updatedAt: serverTimestamp(),
-            });
-            summaryText = `Cônjuge ${member.fullName} excluído individualmente de ${member.familyName}; demais integrantes preservados e vínculo conjugal encerrado.`;
           } else {
-            const remainingChildren = remaining.filter(
-              (m) => m.role === 'FILHO',
-            ).length;
-            tx.update(familyRef, {
-              childrenCount: remainingChildren,
-              updatedAt: serverTimestamp(),
-            });
-            summaryText = `Membro ${member.fullName} excluído individualmente de ${member.familyName}; ${remaining.length} ${remaining.length === 1 ? 'integrante preservado' : 'integrantes preservados'}.`;
+            const remainingPrimarySnap =
+              remainingSnaps.find((s) => s.id === famPrimaryId) || extraPrimarySnap;
+            if (remainingPrimarySnap && remainingPrimarySnap.exists()) {
+              tx.update(remainingPrimarySnap.ref, {
+                updatedAt: serverTimestamp(),
+              });
+            }
+
+            if (member.role === 'CONJUGE') {
+              const remainingChildren = remaining.filter(
+                (m) => m.role === 'FILHO',
+              ).length;
+              tx.update(familyRef, {
+                spouseName: '',
+                marriageDate: '',
+                childrenCount: remainingChildren,
+                updatedAt: serverTimestamp(),
+              });
+              summaryText = `Cônjuge ${member.fullName} excluído individualmente de ${member.familyName}; demais integrantes preservados e vínculo conjugal encerrado.`;
+            } else {
+              const remainingChildren = remaining.filter(
+                (m) => m.role === 'FILHO',
+              ).length;
+              tx.update(familyRef, {
+                childrenCount: remainingChildren,
+                updatedAt: serverTimestamp(),
+              });
+              summaryText = `Membro ${member.fullName} excluído individualmente de ${member.familyName}; ${remaining.length} ${remaining.length === 1 ? 'integrante preservado' : 'integrantes preservados'}.`;
+            }
           }
         }
       }
@@ -1525,37 +1600,27 @@ export async function linkMemberToFamily(
     targetFamilyMembers.find((m) => m.id === targetFamily.primaryMemberId) ||
     targetFamilyMembers.find((m) => m.role === 'TITULAR') ||
     null;
-  const titularRef =
-    titularMember && titularMember.id !== candidateMember.id
-      ? doc(db, 'members', titularMember.id)
-      : null;
 
   const existingFamilyMarriageDate = getEffectiveFamilyMarriageDate(
     targetFamily,
     targetFamilyMembers,
   );
-  const candidateOwnMarriageDate = (candidateMember.marriageDate ?? '')
-    .trim()
-    .slice(0, 10);
   const effectiveResolvedMarriageDate =
     linkRole === 'CONJUGE'
-      ? (resolvedMarriageDate !== undefined
-          ? resolvedMarriageDate
-          : existingFamilyMarriageDate || candidateOwnMarriageDate
-        )
-          .trim()
-          .slice(0, 10)
+      ? resolveSpouseMarriageDateForLink({
+          targetFamily,
+          targetFamilyMembers,
+          candidateMember,
+          resolvedMarriageDate,
+        })
       : existingFamilyMarriageDate;
 
-  const nextChildrenCount = Math.min(
-    10,
-    targetFamilyMembers.filter(
-      (m) => m.id !== candidateMember.id && m.role === 'FILHO',
-    ).length + (linkRole === 'FILHO' ? 1 : 0),
-  );
-
   const roleLabel = linkRole === 'CONJUGE' ? 'Cônjuge' : 'Filho(a)';
-  const linkSummary = `Membro ${candidateMember.fullName} vinculado à ${targetFamily.familyName} como ${roleLabel}. Dados pessoais individuais preservados.`;
+  const marriageAuditNote =
+    linkRole === 'CONJUGE' && effectiveResolvedMarriageDate
+      ? ` Data de casamento sincronizada: ${effectiveResolvedMarriageDate}.`
+      : '';
+  const linkSummary = `Membro ${candidateMember.fullName} vinculado à ${targetFamily.familyName} como ${roleLabel}.${marriageAuditNote} Dados pessoais individuais preservados.`;
 
   const candidateHistoryRef = doc(
     db,
@@ -1576,16 +1641,100 @@ export async function linkMemberToFamily(
       if (!targetFamilySnap.exists()) {
         throw new Error('A família de destino não foi encontrada no banco de dados.');
       }
+      const targetFamilyData = targetFamilySnap.data();
 
       const candidateSnap = await tx.get(candidateRef);
       if (!candidateSnap.exists()) {
         throw new Error('O membro selecionado para vinculação não foi encontrado.');
       }
+      const candidateData = candidateSnap.data();
+
+      if (candidateData.familyId === targetFamily.id) {
+        throw new Error('Este membro já pertence a esta mesma família.');
+      }
+      if (candidateData.familyId !== previousFamilyId) {
+        throw new Error(
+          'A família de origem deste membro foi alterada recentemente. Atualize a página e tente novamente.',
+        );
+      }
 
       const previousFamilySnap = previousFamilyRef
         ? await tx.get(previousFamilyRef)
         : null;
-      const titularSnap = titularRef ? await tx.get(titularRef) : null;
+      const targetPrimaryId =
+        typeof targetFamilyData.primaryMemberId === 'string'
+          ? targetFamilyData.primaryMemberId
+          : '';
+      const resolvedTitularSnap =
+        targetPrimaryId && targetPrimaryId !== candidateMember.id
+          ? await tx.get(doc(db, 'members', targetPrimaryId))
+          : null;
+
+      if (linkRole === 'CONJUGE') {
+        if (candidateData.maritalStatus !== 'Casado(a)') {
+          throw new Error(
+            'Para vincular como Cônjuge, o membro selecionado precisa estar com o estado civil "Casado(a)".',
+          );
+        }
+        const existingSpouseOnDoc =
+          typeof targetFamilyData.spouseName === 'string'
+            ? targetFamilyData.spouseName.trim()
+            : '';
+        if (existingSpouseOnDoc !== '') {
+          throw new Error(
+            `Esta família já possui um cônjuge vinculado (${existingSpouseOnDoc}). Desfaça o vínculo atual antes de vincular outro cônjuge.`,
+          );
+        }
+        if (targetFamilyData.primaryMemberId === candidateMember.id) {
+          throw new Error(
+            'O titular da família não pode ser vinculado como seu próprio cônjuge.',
+          );
+        }
+        if (!resolvedTitularSnap || !resolvedTitularSnap.exists()) {
+          throw new Error(
+            'Não foi possível localizar o titular da família de destino para validar o vínculo conjugal.',
+          );
+        }
+        if (resolvedTitularSnap.data().maritalStatus !== 'Casado(a)') {
+          throw new Error(
+            'Para vincular um cônjuge, o titular da família de destino também precisa estar com o estado civil "Casado(a)".',
+          );
+        }
+      } else if (!resolvedTitularSnap || !resolvedTitularSnap.exists()) {
+        throw new Error(
+          'Não foi possível localizar o titular da família de destino para concluir a vinculação.',
+        );
+      }
+
+      if (!previousFamilySnap || !previousFamilySnap.exists() || !previousFamilyRef) {
+        throw new Error(
+          'Não foi possível localizar a família individual de origem para absorção na transação.',
+        );
+      }
+
+      const prevData = previousFamilySnap.data();
+      const prevSpouse =
+        typeof prevData.spouseName === 'string' ? prevData.spouseName.trim() : '';
+      const prevChildrenCount = Number(prevData.childrenCount || 0);
+      if (
+        prevData.primaryMemberId !== candidateMember.id ||
+        prevSpouse !== '' ||
+        prevChildrenCount > 0
+      ) {
+        throw new Error(
+          'Não foi possível absorver a família de origem porque ela possui outros vínculos ativos. Atualize a página e tente novamente.',
+        );
+      }
+
+      const currentTargetChildrenCount = Math.max(
+        0,
+        Math.trunc(Number(targetFamilyData.childrenCount ?? 0)),
+      );
+      if (linkRole === 'FILHO' && currentTargetChildrenCount >= 10) {
+        throw new Error(
+          'Esta família já atingiu o limite máximo de 10 filhos vinculados.',
+        );
+      }
 
       const candidatePatch: Record<string, unknown> = {
         familyId: targetFamily.id,
@@ -1593,34 +1742,52 @@ export async function linkMemberToFamily(
         role: linkRole,
         updatedAt: serverTimestamp(),
       };
-      if (linkRole === 'CONJUGE' && resolvedMarriageDate !== undefined) {
-        candidatePatch.marriageDate = effectiveResolvedMarriageDate;
+      if (linkRole === 'CONJUGE') {
+        const currentCandidateMarriageDate =
+          typeof candidateData.marriageDate === 'string'
+            ? candidateData.marriageDate.trim().slice(0, 10)
+            : '';
+        if (currentCandidateMarriageDate !== effectiveResolvedMarriageDate) {
+          candidatePatch.marriageDate = effectiveResolvedMarriageDate;
+        }
       }
       tx.update(candidateRef, candidatePatch);
 
       const familyPatch: Record<string, unknown> = {
-        childrenCount: nextChildrenCount,
         updatedAt: serverTimestamp(),
       };
+      if (linkRole === 'FILHO') {
+        familyPatch.childrenCount = currentTargetChildrenCount + 1;
+      }
       if (linkRole === 'CONJUGE') {
-        familyPatch.spouseName = candidateMember.fullName.trim().slice(0, 120);
+        const freshCandidateName = (
+          typeof candidateData.fullName === 'string'
+            ? candidateData.fullName
+            : candidateMember.fullName
+        ).slice(0, 120);
+        familyPatch.spouseName = freshCandidateName;
         familyPatch.marriageDate = effectiveResolvedMarriageDate;
       }
       tx.update(targetFamilyRef, familyPatch);
 
-      if (
-        linkRole === 'CONJUGE' &&
-        resolvedMarriageDate !== undefined &&
-        titularSnap &&
-        titularSnap.exists()
-      ) {
-        const titularData = titularSnap.data();
-        if (titularData.maritalStatus === 'Casado(a)') {
-          tx.update(titularSnap.ref, {
-            marriageDate: effectiveResolvedMarriageDate,
-            updatedAt: serverTimestamp(),
-          });
+      if (resolvedTitularSnap && resolvedTitularSnap.exists()) {
+        const titularData = resolvedTitularSnap.data();
+        const titularPatch: Record<string, unknown> = {
+          updatedAt: serverTimestamp(),
+        };
+        if (linkRole === 'CONJUGE') {
+          const currentTitularMarriageDate =
+            typeof titularData.marriageDate === 'string'
+              ? titularData.marriageDate.trim().slice(0, 10)
+              : '';
+          if (
+            titularData.maritalStatus === 'Casado(a)' &&
+            currentTitularMarriageDate !== effectiveResolvedMarriageDate
+          ) {
+            titularPatch.marriageDate = effectiveResolvedMarriageDate;
+          }
         }
+        tx.update(resolvedTitularSnap.ref, titularPatch);
       }
 
       if (previousFamilySnap && previousFamilySnap.exists() && previousFamilyRef) {
@@ -1662,7 +1829,7 @@ export async function linkMemberToFamily(
   } catch (error) {
     if (isFirestorePermissionError(error)) {
       throw new Error(
-        'As regras atuais do Firestore (firestore.rules) bloqueiam alterar o vínculo (familyId) em /members ou remover a família individual absorvida. Apresente e autorize a atualização de firestore.rules antes de concluir vinculações.',
+        'Permissão negada no Firestore ao concluir a vinculação familiar. Verifique se as regras atualizadas de firestore.rules já foram publicadas.',
       );
     }
     if (error instanceof Error && !error.message.startsWith('{')) {
@@ -1730,10 +1897,35 @@ export async function unlinkMemberFromFamily(
       if (!memberSnap.exists()) {
         throw new Error('O membro selecionado não foi encontrado no banco de dados.');
       }
+      if (memberSnap.data().familyId !== sourceFamily.id) {
+        throw new Error(
+          'O vínculo familiar deste membro foi alterado recentemente. Atualize a página e tente novamente.',
+        );
+      }
 
       const remainingSnaps = await Promise.all(
         remainingMembers.map((rem) => tx.get(doc(db, 'members', rem.id))),
       );
+      for (const remSnap of remainingSnaps) {
+        if (!remSnap.exists() || remSnap.data().familyId !== sourceFamily.id) {
+          throw new Error(
+            'A composição desta família foi alterada recentemente. Atualize a página e tente novamente.',
+          );
+        }
+      }
+
+      const sourceFamilyData = sourceFamilySnap.data();
+      const sourcePrimaryId =
+        typeof sourceFamilyData.primaryMemberId === 'string'
+          ? sourceFamilyData.primaryMemberId
+          : '';
+      const extraSourcePrimarySnap =
+        !isRemovingPrimary &&
+        sourcePrimaryId &&
+        sourcePrimaryId !== member.id &&
+        !remainingSnaps.some((s) => s.id === sourcePrimaryId)
+          ? await tx.get(doc(db, 'members', sourcePrimaryId))
+          : null;
 
       tx.set(newFamilyRef, {
         familyName: newFamilyName.slice(0, 120),
@@ -1754,6 +1946,11 @@ export async function unlinkMemberFromFamily(
         updatedAt: serverTimestamp(),
       });
 
+      const currentSourceChildrenCount = Math.max(
+        0,
+        Math.trunc(Number(sourceFamilyData.childrenCount ?? 0)),
+      );
+
       if (isRemovingPrimary && nextPrimary) {
         const nextPrimaryGender = resolveMemberGender(nextPrimary, null);
         const promotedFamilyName = buildOfficialFamilyName(
@@ -1766,12 +1963,10 @@ export async function unlinkMemberFromFamily(
                 .trim()
                 .slice(0, 10)
             : '';
-        const remainingChildrenCount = Math.min(
-          10,
-          remainingMembers.filter(
-            (m) => m.id !== nextPrimary.id && m.role === 'FILHO',
-          ).length,
-        );
+        const remainingChildrenCount =
+          nextPrimary.role === 'FILHO' && currentSourceChildrenCount > 0
+            ? currentSourceChildrenCount - 1
+            : Math.min(10, currentSourceChildrenCount);
 
         for (const remSnap of remainingSnaps) {
           if (!remSnap.exists()) continue;
@@ -1798,15 +1993,24 @@ export async function unlinkMemberFromFamily(
           updatedAt: serverTimestamp(),
         });
       } else {
-        const remainingChildrenCount = Math.min(
-          10,
-          remainingMembers.filter((m) => m.role === 'FILHO').length,
-        );
+        const sourcePrimarySnap =
+          remainingSnaps.find((s) => s.id === sourcePrimaryId) || extraSourcePrimarySnap;
+        if (!sourcePrimarySnap || !sourcePrimarySnap.exists()) {
+          throw new Error(
+            'Não foi possível localizar o titular da família de origem para atualizar o vínculo.',
+          );
+        }
+        tx.update(sourcePrimarySnap.ref, {
+          updatedAt: serverTimestamp(),
+        });
+
         const sourcePatch: Record<string, unknown> = {
-          childrenCount: remainingChildrenCount,
           updatedAt: serverTimestamp(),
         };
-        if (member.role === 'CONJUGE') {
+        if (member.role === 'FILHO') {
+          sourcePatch.childrenCount =
+            currentSourceChildrenCount > 0 ? currentSourceChildrenCount - 1 : 0;
+        } else if (member.role === 'CONJUGE') {
           sourcePatch.spouseName = '';
         }
         tx.update(sourceFamilyRef, sourcePatch);
@@ -1837,7 +2041,7 @@ export async function unlinkMemberFromFamily(
   } catch (error) {
     if (isFirestorePermissionError(error)) {
       throw new Error(
-        'As regras atuais do Firestore (firestore.rules) bloqueiam alterar o vínculo (familyId) em /members ao desvincular da família. Apresente e autorize a atualização de firestore.rules antes de concluir desvinculações.',
+        'Permissão negada no Firestore ao desfazer o vínculo familiar. Verifique se as regras atualizadas de firestore.rules já foram publicadas.',
       );
     }
     if (error instanceof Error && !error.message.startsWith('{')) {

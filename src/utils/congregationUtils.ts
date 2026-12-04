@@ -1,7 +1,19 @@
-import type { MemberRecord } from '../types/adns';
+import type { CongregationOption, MemberRecord } from '../types/adns';
 
 export const UNINFORMED_CONGREGATION_FILTER = '__UNINFORMED__';
 export const UNINFORMED_CONGREGATION_LABEL = 'Não informada';
+
+export const INITIAL_CONGREGATIONS: CongregationOption[] = [
+  { id: 'sede-adnts', name: 'SEDE ADNTS', active: true, order: 1 },
+  { id: 'laranjal', name: 'LARANJAL', active: true, order: 2 },
+  { id: 'bairro-alto', name: 'BAIRRO ALTO', active: true, order: 3 },
+];
+
+export interface CongregationSelectChoice {
+  value: string;
+  label: string;
+  isPreservedLegacyOrInactive: boolean;
+}
 
 export interface CongregationVariantInfo {
   rawValue: string;
@@ -28,6 +40,76 @@ export function getCongregationKey(value?: string): string {
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase();
+}
+
+export function makeCongregationDocId(name: string): string {
+  const slug = getCongregationKey(name)
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  if (slug.length >= 3) return slug;
+  return `cong-${Date.now()}`;
+}
+
+export function sortCongregationOptions(
+  items: CongregationOption[],
+): CongregationOption[] {
+  return [...items].sort((a, b) => {
+    if (a.order !== b.order) return a.order - b.order;
+    return a.name.localeCompare(b.name, 'pt-BR', { sensitivity: 'base' });
+  });
+}
+
+export function getActiveCongregations(
+  catalog: CongregationOption[],
+): CongregationOption[] {
+  const source = catalog.length > 0 ? catalog : INITIAL_CONGREGATIONS;
+  return sortCongregationOptions(source).filter((item) => item.active);
+}
+
+export function buildCongregationSelectOptions(
+  catalog: CongregationOption[],
+  currentValue?: string,
+): CongregationSelectChoice[] {
+  const source = sortCongregationOptions(
+    catalog.length > 0 ? catalog : INITIAL_CONGREGATIONS,
+  );
+  const activeItems = source.filter((item) => item.active);
+  const choices: CongregationSelectChoice[] = activeItems.map((item) => ({
+    value: item.name,
+    label: item.name,
+    isPreservedLegacyOrInactive: false,
+  }));
+
+  const cleanCurrent = normalizeCongregationSpaces(currentValue);
+  if (!cleanCurrent) {
+    return choices;
+  }
+
+  const matchesActiveExactly = activeItems.some(
+    (item) => normalizeCongregationSpaces(item.name) === cleanCurrent,
+  );
+  if (matchesActiveExactly) {
+    return choices;
+  }
+
+  const matchedInactive = source.find(
+    (item) =>
+      !item.active &&
+      (normalizeCongregationSpaces(item.name) === cleanCurrent ||
+        getCongregationKey(item.name) === getCongregationKey(cleanCurrent)),
+  );
+
+  return [
+    {
+      value: cleanCurrent,
+      label: matchedInactive
+        ? `${cleanCurrent} (desativada — preservada)`
+        : `${cleanCurrent} (cadastro antigo — preservada)`,
+      isPreservedLegacyOrInactive: true,
+    },
+    ...choices,
+  ];
 }
 
 export function formatCongregationDisplay(value?: string): string {

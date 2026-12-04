@@ -22,12 +22,14 @@ import { SubmissionsPage } from './pages/SubmissionsPage';
 import { WeddingAnniversariesPage } from './pages/WeddingAnniversariesPage';
 import {
   addAuthorizedAdmin,
+  addCongregationOption,
   approveSubmission,
   archiveDashboardApprovals,
   checkAdminAuthorization,
   deleteFamilyWithMembers,
   deleteIndividualMember,
   deletePendingSubmission,
+  fetchCongregationsCatalog,
   fetchPublicChurchSettings,
   rejectSubmission,
   removeAuthorizedAdmin,
@@ -37,11 +39,14 @@ import {
   subscribeAdmins,
   subscribeAuditLogs,
   subscribeChurchSettings,
+  subscribeCongregationsCatalog,
   subscribeFamilies,
   subscribeMembers,
   subscribeSubmissions,
   syncExistingFamilyNames,
   toggleAdminActive,
+  toggleCongregationActive,
+  updateCongregationOptionName,
   updateFamilyGenderTitle,
   updateMemberRecord,
   updatePendingSubmission,
@@ -52,12 +57,14 @@ import type {
   AuditLogEntry,
   AuthenticatedAdminProfile,
   ChurchSettings,
+  CongregationOption,
   CoupleAnniversary,
   FamilyRecord,
   MemberRecord,
   MenuSection,
   RegistrationSubmission,
 } from './types/adns';
+import { INITIAL_CONGREGATIONS } from './utils/congregationUtils';
 import {
   calculateYearsSince,
   isTodayMonthDay,
@@ -107,6 +114,11 @@ export default function App() {
   const [submissions, setSubmissions] = useState<RegistrationSubmission[]>([]);
   const [admins, setAdmins] = useState<AdminUser[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [congregations, setCongregations] = useState<CongregationOption[]>(
+    INITIAL_CONGREGATIONS,
+  );
+  const [congregationsFirestoreAvailable, setCongregationsFirestoreAvailable] =
+    useState(false);
   const syncedLegacyFamiliesRef = useRef(false);
 
   const [settings, setSettings] = useState<ChurchSettings>({
@@ -131,6 +143,10 @@ export default function App() {
         churchName: partial.churchName || prev.churchName,
         sectorName: normalizeSectorDisplay(partial.sectorName, prev.sectorName),
       }));
+    });
+    void fetchCongregationsCatalog().then((res) => {
+      setCongregations(res.items);
+      setCongregationsFirestoreAvailable(res.firestoreAvailable);
     });
   }, []);
 
@@ -191,6 +207,10 @@ export default function App() {
         sectorName: normalizeSectorDisplay(partial.sectorName, prev.sectorName),
       }));
     });
+    const unsubCongregations = subscribeCongregationsCatalog((res) => {
+      setCongregations(res.items);
+      setCongregationsFirestoreAvailable(res.firestoreAvailable);
+    });
 
     return () => {
       unsubSubmissions();
@@ -199,6 +219,7 @@ export default function App() {
       unsubAdmins();
       unsubAuditLogs();
       unsubSettings();
+      unsubCongregations();
     };
   }, [authReady, adminProfile]);
 
@@ -357,6 +378,7 @@ export default function App() {
     return (
       <PublicRegistrationPage
         settings={settings}
+        congregations={congregations}
         onSubmitRegistration={submitPublicRegistration}
         onReturnToSecretariat={returnToSecretariat}
       />
@@ -576,6 +598,7 @@ export default function App() {
           {activeSection === 'submissions' && (
             <SubmissionsPage
               submissions={submissions}
+              congregations={congregations}
               activeSourceSubmissionIds={activeSourceSubmissionIds}
               canDelete={adminProfile.role === 'ADMIN_GERAL'}
               onApprove={async (sub, gender) => {
@@ -601,6 +624,7 @@ export default function App() {
             <MembersPage
               members={activeMembers}
               families={families}
+              congregations={congregations}
               canDelete={adminProfile.role === 'ADMIN_GERAL'}
               onUpdateMember={async (member, updates, famMembers) => {
                 await updateMemberRecord(member, updates, adminProfile, famMembers);
@@ -651,6 +675,9 @@ export default function App() {
               currentAdmin={adminProfile}
               admins={admins}
               auditLogs={auditLogs}
+              congregations={congregations}
+              congregationsFirestoreAvailable={congregationsFirestoreAvailable}
+              members={activeMembers}
               onSaveSettings={async (next) => {
                 await saveChurchSettings(next, adminProfile);
                 setSettings(next);
@@ -670,6 +697,25 @@ export default function App() {
               onRemoveAdmin={async (uid) => {
                 await removeAuthorizedAdmin(uid);
                 showToast('Administrador removido da lista de permissões.');
+              }}
+              onAddCongregation={async (name) => {
+                await addCongregationOption(name, congregations, adminProfile);
+                showToast(`Congregação "${name.trim()}" adicionada.`);
+              }}
+              onUpdateCongregationName={async (target, nextName) => {
+                await updateCongregationOptionName(
+                  target,
+                  nextName,
+                  congregations,
+                  adminProfile,
+                );
+                showToast(`Congregação atualizada para "${nextName.trim()}".`);
+              }}
+              onToggleCongregationActive={async (target, nextActive) => {
+                await toggleCongregationActive(target, nextActive, adminProfile);
+                showToast(
+                  `Congregação ${target.name} ${nextActive ? 'reativada' : 'desativada'}.`,
+                );
               }}
             />
           )}

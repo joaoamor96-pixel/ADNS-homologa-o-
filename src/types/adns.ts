@@ -130,6 +130,15 @@ export interface ChurchSettings {
   publicFormHash: string;
 }
 
+export interface CongregationOption {
+  id: string;
+  name: string;
+  active: boolean;
+  order: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface AdminUser {
   uid: string;
   email: string;

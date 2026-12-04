@@ -5,6 +5,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -32,6 +33,7 @@ import type {
   AuditTargetType,
   AuthenticatedAdminProfile,
   ChurchSettings,
+  CongregationOption,
   FamilyRecord,
   FamilyRole,
   HistoryEntry,
@@ -55,7 +57,13 @@ import {
   ARCHIVE_ITEM_MARKER,
   type DashboardArchiveMode,
 } from '../utils/auditArchiveUtils';
-import { normalizeCongregationSpaces } from '../utils/congregationUtils';
+import {
+  INITIAL_CONGREGATIONS,
+  getCongregationKey,
+  makeCongregationDocId,
+  normalizeCongregationSpaces,
+  sortCongregationOptions,
+} from '../utils/congregationUtils';
 
 function toIsoString(val: unknown): string {
   if (val instanceof Timestamp) {
@@ -1511,5 +1519,305 @@ export async function removeAuthorizedAdmin(uid: string): Promise<void> {
     await deleteDoc(doc(db, 'admins', uid));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface CongregationsCatalogLoadResult {
+  items: CongregationOption[];
+  firestoreAvailable: boolean;
+  seededInFirestore: boolean;
+}
+
+function mapCongregationDoc(
+  id: string,
+  data: Record<string, unknown>,
+  fallbackOrder: number,
+): CongregationOption | null {
+  const name = normalizeCongregationSpaces(
+    typeof data.name === 'string' ? data.name : '',
+  );
+  if (!name) return null;
+  return {
+    id,
+    name,
+    active: data.active !== false,
+    order: typeof data.order === 'number' ? data.order : fallbackOrder,
+    createdAt: data.createdAt ? toIsoString(data.createdAt) : undefined,
+    updatedAt: data.updatedAt ? toIsoString(data.updatedAt) : undefined,
+  };
+}
+
+function isFirestorePermissionError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  const msg = error.message.toLowerCase();
+  return msg.includes('permission') || msg.includes('insufficient');
+}
+
+export async function fetchCongregationsCatalog(): Promise<CongregationsCatalogLoadResult> {
+  try {
+    const q = query(collection(db, 'congregations'), orderBy('order', 'asc'));
+    const snap = await getDocs(q);
+    if (snap.empty) {
+      return {
+        items: INITIAL_CONGREGATIONS,
+        firestoreAvailable: true,
+        seededInFirestore: false,
+      };
+    }
+
+    const mapped = snap.docs
+      .map((docSnap, idx) =>
+        mapCongregationDoc(
+          docSnap.id,
+          docSnap.data() as Record<string, unknown>,
+          idx + 1,
+        ),
+      )
+      .filter((item): item is CongregationOption => item !== null);
+
+    if (mapped.length === 0) {
+      return {
+        items: INITIAL_CONGREGATIONS,
+        firestoreAvailable: true,
+        seededInFirestore: false,
+      };
+    }
+
+    return {
+      items: sortCongregationOptions(mapped),
+      firestoreAvailable: true,
+      seededInFirestore: true,
+    };
+  } catch {
+    return {
+      items: INITIAL_CONGREGATIONS,
+      firestoreAvailable: false,
+      seededInFirestore: false,
+    };
+  }
+}
+
+export function subscribeCongregationsCatalog(
+  onData: (result: CongregationsCatalogLoadResult) => void,
+): Unsubscribe {
+  let active = true;
+  let innerUnsub: Unsubscribe | null = null;
+
+  void fetchCongregationsCatalog().then((initialResult) => {
+    if (!active) return;
+    onData(initialResult);
+
+    if (!initialResult.firestoreAvailable) {
+      return;
+    }
+
+    const q = query(collection(db, 'congregations'), orderBy('order', 'asc'));
+    innerUnsub = onSnapshot(
+      q,
+      (snapshot) => {
+        if (!active) return;
+        if (snapshot.empty) {
+          onData({
+            items: INITIAL_CONGREGATIONS,
+            firestoreAvailable: true,
+            seededInFirestore: false,
+          });
+          return;
+        }
+        const mapped = snapshot.docs
+          .map((docSnap, idx) =>
+            mapCongregationDoc(
+              docSnap.id,
+              docSnap.data() as Record<string, unknown>,
+              idx + 1,
+            ),
+          )
+          .filter((item): item is CongregationOption => item !== null);
+
+        onData({
+          items: mapped.length > 0 ? sortCongregationOptions(mapped) : INITIAL_CONGREGATIONS,
+          firestoreAvailable: true,
+          seededInFirestore: mapped.length > 0,
+        });
+      },
+      () => {
+        if (!active) return;
+        onData({
+          items: INITIAL_CONGREGATIONS,
+          firestoreAvailable: false,
+          seededInFirestore: false,
+        });
+      },
+    );
+  });
+
+  return () => {
+    active = false;
+    if (innerUnsub) innerUnsub();
+  };
+}
+
+function seedInitialCongregationsIfNeeded(
+  batch: WriteBatch,
+  existingIds: Set<string>,
+  admin: AuthenticatedAdminProfile,
+): void {
+  if (existingIds.size > 0) return;
+  for (const item of INITIAL_CONGREGATIONS) {
+    batch.set(doc(db, 'congregations', item.id), {
+      name: item.name,
+      active: item.active,
+      order: item.order,
+      createdByUid: admin.uid,
+      createdAt: serverTimestamp(),
+      updatedByUid: admin.uid,
+      updatedAt: serverTimestamp(),
+    });
+  }
+}
+
+export async function addCongregationOption(
+  rawName: string,
+  currentCatalog: CongregationOption[],
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  if (admin.role !== 'ADMIN_GERAL') {
+    throw new Error(
+      'Somente o Administrador Geral pode adicionar novas congregações.',
+    );
+  }
+  const cleanName = normalizeCongregationSpaces(rawName);
+  if (cleanName.length < 2) {
+    throw new Error('Informe um nome válido para a congregação (mínimo 2 caracteres).');
+  }
+
+  const key = getCongregationKey(cleanName);
+  const duplicate = currentCatalog.find((c) => getCongregationKey(c.name) === key);
+  if (duplicate) {
+    throw new Error(
+      `A congregação "${duplicate.name}" já está cadastrada${duplicate.active ? '' : ' (atualmente desativada — você pode reativá-la)'}.`,
+    );
+  }
+
+  try {
+    const existingSnap = await getDocs(collection(db, 'congregations'));
+    const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+    const batch = writeBatch(db);
+    seedInitialCongregationsIfNeeded(batch, existingIds, admin);
+
+    let docId = makeCongregationDocId(cleanName);
+    if (existingIds.has(docId) || INITIAL_CONGREGATIONS.some((c) => c.id === docId)) {
+      docId = `${docId}-${Date.now().toString(36)}`;
+    }
+    const maxOrder = currentCatalog.reduce((max, c) => Math.max(max, c.order), 0);
+
+    batch.set(doc(db, 'congregations', docId), {
+      name: cleanName,
+      active: true,
+      order: maxOrder + 1,
+      createdByUid: admin.uid,
+      createdAt: serverTimestamp(),
+      updatedByUid: admin.uid,
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    if (isFirestorePermissionError(error)) {
+      throw new Error(
+        'As regras atuais do Firestore ainda não autorizam gravação na coleção "congregations". Apresente e aprove a alteração em firestore.rules antes de gerenciar congregações no banco.',
+      );
+    }
+    handleFirestoreError(error, OperationType.WRITE, 'congregations');
+  }
+}
+
+export async function updateCongregationOptionName(
+  target: CongregationOption,
+  rawNewName: string,
+  currentCatalog: CongregationOption[],
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  if (admin.role !== 'ADMIN_GERAL') {
+    throw new Error(
+      'Somente o Administrador Geral pode editar nomes de congregações.',
+    );
+  }
+  const cleanName = normalizeCongregationSpaces(rawNewName);
+  if (cleanName.length < 2) {
+    throw new Error('Informe um nome válido para a congregação (mínimo 2 caracteres).');
+  }
+
+  const key = getCongregationKey(cleanName);
+  const duplicate = currentCatalog.find(
+    (c) => c.id !== target.id && getCongregationKey(c.name) === key,
+  );
+  if (duplicate) {
+    throw new Error(`Já existe outra congregação cadastrada como "${duplicate.name}".`);
+  }
+
+  try {
+    const existingSnap = await getDocs(collection(db, 'congregations'));
+    const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+    const batch = writeBatch(db);
+    seedInitialCongregationsIfNeeded(batch, existingIds, admin);
+
+    batch.set(
+      doc(db, 'congregations', target.id),
+      {
+        name: cleanName,
+        active: target.active,
+        order: target.order,
+        updatedByUid: admin.uid,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+    await batch.commit();
+  } catch (error) {
+    if (isFirestorePermissionError(error)) {
+      throw new Error(
+        'As regras atuais do Firestore ainda não autorizam alterações na coleção "congregations". Apresente e aprove a alteração em firestore.rules antes de editar congregações no banco.',
+      );
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `congregations/${target.id}`);
+  }
+}
+
+export async function toggleCongregationActive(
+  target: CongregationOption,
+  nextActive: boolean,
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  if (admin.role !== 'ADMIN_GERAL') {
+    throw new Error(
+      'Somente o Administrador Geral pode ativar ou desativar congregações.',
+    );
+  }
+
+  try {
+    const existingSnap = await getDocs(collection(db, 'congregations'));
+    const existingIds = new Set(existingSnap.docs.map((d) => d.id));
+    const batch = writeBatch(db);
+    seedInitialCongregationsIfNeeded(batch, existingIds, admin);
+
+    batch.set(
+      doc(db, 'congregations', target.id),
+      {
+        name: target.name,
+        active: nextActive,
+        order: target.order,
+        updatedByUid: admin.uid,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+    await batch.commit();
+  } catch (error) {
+    if (isFirestorePermissionError(error)) {
+      throw new Error(
+        'As regras atuais do Firestore ainda não autorizam alterações na coleção "congregations". Apresente e aprove a alteração em firestore.rules antes de ativar/desativar congregações no banco.',
+      );
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `congregations/${target.id}`);
   }
 }

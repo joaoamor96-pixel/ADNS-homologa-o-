@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { subscribeMemberHistory } from '../services/adnsService';
 import type {
+  CongregationOption,
   FamilyRecord,
   FamilyRole,
   HistoryEntry,
@@ -25,7 +26,9 @@ import type {
 } from '../types/adns';
 import {
   buildCongregationGroups,
+  buildCongregationSelectOptions,
   formatCongregationDisplay,
+  getActiveCongregations,
   memberMatchesCongregationFilter,
   normalizeCongregationSpaces,
   UNINFORMED_CONGREGATION_FILTER,
@@ -53,6 +56,7 @@ import {
 interface MembersPageProps {
   members: MemberRecord[];
   families: FamilyRecord[];
+  congregations: CongregationOption[];
   canDelete: boolean;
   onUpdateMember: (
     member: MemberRecord,
@@ -112,6 +116,7 @@ const MARITAL_OPTIONS: Array<MaritalStatus | ''> = [
 export function MembersPage({
   members,
   families,
+  congregations,
   canDelete,
   onUpdateMember,
   onToggleFamilyGender,
@@ -189,6 +194,11 @@ export function MembersPage({
     () =>
       congregationSummary.groups.filter((g) => g.hasMultipleVariants).length,
     [congregationSummary.groups],
+  );
+
+  const activeCongregations = useMemo(
+    () => getActiveCongregations(congregations),
+    [congregations],
   );
 
   useEffect(() => {
@@ -1198,19 +1208,30 @@ export function MembersPage({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs text-zinc-400 mb-1">
-                      Congregação (texto livre)
+                    <label
+                      htmlFor="member-edit-congregation"
+                      className="block text-xs text-zinc-400 mb-1"
+                    >
+                      Congregação
                     </label>
-                    <input
-                      type="text"
-                      maxLength={120}
-                      placeholder="Digite livremente a congregação (opcional)"
+                    <select
+                      id="member-edit-congregation"
                       value={formState.congregation}
                       onChange={(e) =>
                         setFormState((p) => ({ ...p, congregation: e.target.value }))
                       }
-                      className="w-full min-h-[44px] px-3 text-sm text-white placeholder:text-zinc-500 bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
-                    />
+                      className="w-full min-h-[44px] px-3 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                    >
+                      <option value="">Não informada</option>
+                      {buildCongregationSelectOptions(
+                        congregations,
+                        formState.congregation,
+                      ).map((opt) => (
+                        <option key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                   </div>
                   {formState.maritalStatus === 'Casado(a)' && (
                     <div className="sm:col-span-2">
@@ -1812,20 +1833,39 @@ export function MembersPage({
                 </ul>
               </div>
 
-              <div>
+              <div className="space-y-2">
                 <label
                   htmlFor="standardize-target-input"
-                  className="block text-xs font-semibold text-zinc-300 mb-1.5"
+                  className="block text-xs font-semibold text-zinc-300"
                 >
                   Nome padronizado de destino *
                 </label>
+                {activeCongregations.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {activeCongregations.map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => setStandardizeTargetName(opt.name)}
+                        className={`min-h-[32px] px-2.5 py-1 rounded-md border text-xs font-semibold transition-colors cursor-pointer ${
+                          normalizeCongregationSpaces(standardizeTargetName) ===
+                          opt.name
+                            ? 'border-[#D4AF37] bg-[#D4AF37]/20 text-[#D4AF37]'
+                            : 'border-white/15 bg-[#0A0A0D] text-zinc-300 hover:text-white hover:border-[#D4AF37]/50'
+                        }`}
+                      >
+                        {opt.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <input
                   id="standardize-target-input"
                   type="text"
                   maxLength={120}
                   value={standardizeTargetName}
                   onChange={(e) => setStandardizeTargetName(e.target.value)}
-                  placeholder="Ex.: Congregação Central"
+                  placeholder="Ex.: SEDE ADNTS, LARANJAL, BAIRRO ALTO"
                   className="w-full min-h-[44px] px-3.5 text-sm text-white placeholder:text-zinc-500 bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
                 />
               </div>

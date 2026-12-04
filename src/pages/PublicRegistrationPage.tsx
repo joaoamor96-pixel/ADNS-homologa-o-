@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useMemo, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -12,15 +12,18 @@ import {
 import { AdnsEmblem } from '../components/AdnsEmblem';
 import type {
   ChurchSettings,
+  CongregationOption,
   MaritalStatus,
   RegistrationSubmission,
   SubmissionPersonInput,
   TitularGender,
 } from '../types/adns';
+import { getActiveCongregations } from '../utils/congregationUtils';
 import { formatPhoneBr, normalizeDigits } from '../utils/dateUtils';
 
 interface PublicRegistrationPageProps {
   settings: ChurchSettings;
+  congregations: CongregationOption[];
   onSubmitRegistration: (
     payload: Omit<
       RegistrationSubmission,
@@ -46,9 +49,14 @@ const MARITAL_OPTIONS: MaritalStatus[] = [
 
 export function PublicRegistrationPage({
   settings,
+  congregations,
   onSubmitRegistration,
   onReturnToSecretariat,
 }: PublicRegistrationPageProps) {
+  const activeCongregations = useMemo(
+    () => getActiveCongregations(congregations),
+    [congregations],
+  );
   const [fullName, setFullName] = useState('');
   const [gender, setGender] = useState<TitularGender | ''>('');
   const [birthDate, setBirthDate] = useState('');
@@ -120,6 +128,10 @@ export function PublicRegistrationPage({
     }
     if (normalizeDigits(phone).length < 10) {
       setErrorMsg('Informe um telefone ou WhatsApp válido com DDD.');
+      return;
+    }
+    if (!congregation.trim()) {
+      setErrorMsg('Selecione a congregação do responsável pelo cadastro.');
       return;
     }
 
@@ -411,19 +423,24 @@ export function PublicRegistrationPage({
                     htmlFor="pub-congregation"
                     className="block text-sm font-medium text-zinc-200 mb-1.5"
                   >
-                    Congregação (opcional)
+                    Congregação *
                   </label>
-                  <input
+                  <select
                     id="pub-congregation"
-                    type="text"
-                    maxLength={120}
+                    required
                     value={congregation}
                     onChange={(e) => setCongregation(e.target.value)}
-                    placeholder="Ex.: Congregação Central, Laranjal, Bairro Alto..."
-                    className="w-full min-h-[48px] px-3.5 py-2.5 text-base text-white placeholder:text-zinc-500 bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
-                  />
+                    className="w-full min-h-[48px] px-3.5 py-2.5 text-base text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                  >
+                    <option value="">Selecione a congregação...</option>
+                    {activeCongregations.map((opt) => (
+                      <option key={opt.id} value={opt.name}>
+                        {opt.name}
+                      </option>
+                    ))}
+                  </select>
                   <p className="text-[11px] text-zinc-400 mt-1">
-                    Digite livremente o nome da sua congregação. Se não informar, ficará como &ldquo;Não informada&rdquo;.
+                    Selecione sua congregação na lista. Cada familiar poderá escolher a própria congregação separadamente.
                   </p>
                 </div>
 
@@ -538,10 +555,8 @@ export function PublicRegistrationPage({
                       >
                         Congregação do cônjuge (opcional)
                       </label>
-                      <input
+                      <select
                         id="spouse-congregation"
-                        type="text"
-                        maxLength={120}
                         value={spouse.congregation ?? ''}
                         onChange={(e) =>
                           setSpouse((p) => ({
@@ -549,9 +564,15 @@ export function PublicRegistrationPage({
                             congregation: e.target.value,
                           }))
                         }
-                        placeholder="Digite a congregação onde o cônjuge congrega"
-                        className="w-full min-h-[48px] px-3.5 py-2.5 text-base text-white placeholder:text-zinc-500 bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
-                      />
+                        className="w-full min-h-[48px] px-3.5 py-2.5 text-base text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                      >
+                        <option value="">Não informada / Selecione a congregação...</option>
+                        {activeCongregations.map((opt) => (
+                          <option key={opt.id} value={opt.name}>
+                            {opt.name}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
                 )}
@@ -669,17 +690,21 @@ export function PublicRegistrationPage({
                           >
                             Congregação do filho(a) (opcional)
                           </label>
-                          <input
+                          <select
                             id={`child-congregation-${idx}`}
-                            type="text"
-                            maxLength={120}
                             value={child.congregation ?? ''}
                             onChange={(e) =>
                               handleChildChange(idx, 'congregation', e.target.value)
                             }
-                            placeholder="Digite a congregação onde congrega (opcional)"
-                            className="w-full min-h-[46px] px-3.5 py-2 text-sm text-white placeholder:text-zinc-500 bg-[#141419] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
-                          />
+                            className="w-full min-h-[46px] px-3.5 py-2 text-sm text-white bg-[#141419] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                          >
+                            <option value="">Não informada / Selecione a congregação...</option>
+                            {activeCongregations.map((opt) => (
+                              <option key={opt.id} value={opt.name}>
+                                {opt.name}
+                              </option>
+                            ))}
+                          </select>
                         </div>
                       </div>
                     </div>

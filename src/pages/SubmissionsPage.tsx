@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { subscribeSubmissionHistory } from '../services/adnsService';
 import type {
+  CongregationOption,
   HistoryEntry,
   MaritalStatus,
   RegistrationStatus,
@@ -21,6 +22,7 @@ import type {
   SubmissionPersonInput,
   TitularGender,
 } from '../types/adns';
+import { buildCongregationSelectOptions } from '../utils/congregationUtils';
 import {
   formatDateBr,
   formatDateTimeBr,
@@ -34,6 +36,7 @@ import {
 
 interface SubmissionsPageProps {
   submissions: RegistrationSubmission[];
+  congregations: CongregationOption[];
   activeSourceSubmissionIds: Set<string>;
   canDelete: boolean;
   onApprove: (
@@ -86,6 +89,7 @@ function formatRejectErrorMessage(err: unknown): string {
 
 export function SubmissionsPage({
   submissions,
+  congregations,
   activeSourceSubmissionIds,
   canDelete,
   onApprove,
@@ -630,15 +634,28 @@ export function SubmissionsPage({
                         </select>
                       </div>
                       <div>
-                        <label className="block text-xs text-zinc-400 mb-1">
+                        <label
+                          htmlFor="edit-submission-congregation"
+                          className="block text-xs text-zinc-400 mb-1"
+                        >
                           Congregação
                         </label>
-                        <input
-                          type="text"
+                        <select
+                          id="edit-submission-congregation"
                           value={editCongregation}
                           onChange={(e) => setEditCongregation(e.target.value)}
                           className="w-full min-h-[44px] px-3 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
-                        />
+                        >
+                          <option value="">Não informada</option>
+                          {buildCongregationSelectOptions(
+                            congregations,
+                            editCongregation,
+                          ).map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
                       </div>
                       {editPrimary.maritalStatus === 'Casado(a)' && (
                         <div className="sm:col-span-2">
@@ -710,10 +727,14 @@ export function SubmissionsPage({
                             className="w-full min-h-[44px] px-3 text-sm font-tabular text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
                           />
                           <div className="sm:col-span-2">
-                            <input
-                              type="text"
-                              maxLength={120}
-                              placeholder="Congregação do cônjuge (opcional)"
+                            <label
+                              htmlFor="edit-submission-spouse-congregation"
+                              className="block text-xs text-zinc-400 mb-1"
+                            >
+                              Congregação do cônjuge
+                            </label>
+                            <select
+                              id="edit-submission-spouse-congregation"
                               value={editSpouse.congregation ?? ''}
                               onChange={(e) =>
                                 setEditSpouse((p) => ({
@@ -722,7 +743,17 @@ export function SubmissionsPage({
                                 }))
                               }
                               className="w-full min-h-[44px] px-3 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
-                            />
+                            >
+                              <option value="">Não informada</option>
+                              {buildCongregationSelectOptions(
+                                congregations,
+                                editSpouse.congregation,
+                              ).map((opt) => (
+                                <option key={opt.value} value={opt.value}>
+                                  {opt.label}
+                                </option>
+                              ))}
+                            </select>
                           </div>
                         </div>
                       )}
@@ -813,20 +844,36 @@ export function SubmissionsPage({
                             className="w-full min-h-[42px] px-3 text-sm font-tabular text-white bg-[#141419] border border-white/15 rounded-lg"
                           />
                         </div>
-                        <input
-                          type="text"
-                          maxLength={120}
-                          placeholder="Congregação do filho(a) (opcional)"
-                          value={child.congregation ?? ''}
-                          onChange={(e) =>
-                            setEditChildren((prev) =>
-                              prev.map((c, i) =>
-                                i === idx ? { ...c, congregation: e.target.value } : c,
-                              ),
-                            )
-                          }
-                          className="w-full min-h-[42px] px-3 text-sm text-white bg-[#141419] border border-white/15 rounded-lg"
-                        />
+                        <div>
+                          <label
+                            htmlFor={`edit-submission-child-congregation-${idx}`}
+                            className="block text-xs text-zinc-400 mb-1"
+                          >
+                            Congregação do filho(a)
+                          </label>
+                          <select
+                            id={`edit-submission-child-congregation-${idx}`}
+                            value={child.congregation ?? ''}
+                            onChange={(e) =>
+                              setEditChildren((prev) =>
+                                prev.map((c, i) =>
+                                  i === idx ? { ...c, congregation: e.target.value } : c,
+                                ),
+                              )
+                            }
+                            className="w-full min-h-[42px] px-3 text-sm text-white bg-[#141419] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                          >
+                            <option value="">Não informada</option>
+                            {buildCongregationSelectOptions(
+                              congregations,
+                              child.congregation,
+                            ).map((opt) => (
+                              <option key={opt.value} value={opt.value}>
+                                {opt.label}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
                       </div>
                     ))}
                   </div>

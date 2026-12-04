@@ -49,8 +49,14 @@ import {
   inferTitularGenderFromName,
   normalizeFullName,
   resolveFamilyExpectedName,
+  resolveMemberGender,
   resolveSubmissionGender,
 } from '../utils/familyNameUtils';
+import {
+  getEffectiveFamilyMarriageDate,
+  validateFamilyLinkEligibility,
+  type LinkableFamilyRole,
+} from '../utils/familyLinkUtils';
 import {
   ARCHIVE_ALL_MARKER,
   ARCHIVE_BULK_TARGET_ID,
@@ -1468,6 +1474,376 @@ export async function deleteFamilyWithMembers(
     await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, `families/${family.id}`);
+  }
+}
+
+export async function linkMemberToFamily(
+  params: {
+    targetFamily: FamilyRecord;
+    targetFamilyMembers: MemberRecord[];
+    candidateMember: MemberRecord;
+    candidateFamilyMembers: MemberRecord[];
+    linkRole: LinkableFamilyRole;
+    resolvedMarriageDate?: string;
+  },
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  const {
+    targetFamily,
+    targetFamilyMembers,
+    candidateMember,
+    candidateFamilyMembers,
+    linkRole,
+    resolvedMarriageDate,
+  } = params;
+
+  const eligibility = validateFamilyLinkEligibility({
+    targetFamily,
+    targetFamilyMembers,
+    candidateMember,
+    candidateFamilyMembers,
+    linkRole,
+  });
+  if (!eligibility.allowed) {
+    throw new Error(
+      eligibility.reason || 'Não foi possível vincular este membro à família.',
+    );
+  }
+
+  const targetFamilyRef = doc(db, 'families', targetFamily.id);
+  const candidateRef = doc(db, 'members', candidateMember.id);
+  const previousFamilyId = candidateMember.familyId;
+  const shouldDeleteSoloFamily =
+    Boolean(previousFamilyId) &&
+    previousFamilyId !== targetFamily.id &&
+    candidateFamilyMembers.length <= 1;
+  const previousFamilyRef = shouldDeleteSoloFamily
+    ? doc(db, 'families', previousFamilyId)
+    : null;
+
+  const titularMember =
+    targetFamilyMembers.find((m) => m.id === targetFamily.primaryMemberId) ||
+    targetFamilyMembers.find((m) => m.role === 'TITULAR') ||
+    null;
+  const titularRef =
+    titularMember && titularMember.id !== candidateMember.id
+      ? doc(db, 'members', titularMember.id)
+      : null;
+
+  const existingFamilyMarriageDate = getEffectiveFamilyMarriageDate(
+    targetFamily,
+    targetFamilyMembers,
+  );
+  const candidateOwnMarriageDate = (candidateMember.marriageDate ?? '')
+    .trim()
+    .slice(0, 10);
+  const effectiveResolvedMarriageDate =
+    linkRole === 'CONJUGE'
+      ? (resolvedMarriageDate !== undefined
+          ? resolvedMarriageDate
+          : existingFamilyMarriageDate || candidateOwnMarriageDate
+        )
+          .trim()
+          .slice(0, 10)
+      : existingFamilyMarriageDate;
+
+  const nextChildrenCount = Math.min(
+    10,
+    targetFamilyMembers.filter(
+      (m) => m.id !== candidateMember.id && m.role === 'FILHO',
+    ).length + (linkRole === 'FILHO' ? 1 : 0),
+  );
+
+  const roleLabel = linkRole === 'CONJUGE' ? 'Cônjuge' : 'Filho(a)';
+  const linkSummary = `Membro ${candidateMember.fullName} vinculado à ${targetFamily.familyName} como ${roleLabel}. Dados pessoais individuais preservados.`;
+
+  const candidateHistoryRef = doc(
+    db,
+    'members',
+    candidateMember.id,
+    'history',
+    makeShortId('log'),
+  );
+  const titularHistoryRef =
+    titularMember && titularMember.id !== candidateMember.id
+      ? doc(db, 'members', titularMember.id, 'history', makeShortId('log'))
+      : null;
+  const auditRef = doc(db, 'auditLogs', makeShortId('aud'));
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const targetFamilySnap = await tx.get(targetFamilyRef);
+      if (!targetFamilySnap.exists()) {
+        throw new Error('A família de destino não foi encontrada no banco de dados.');
+      }
+
+      const candidateSnap = await tx.get(candidateRef);
+      if (!candidateSnap.exists()) {
+        throw new Error('O membro selecionado para vinculação não foi encontrado.');
+      }
+
+      const previousFamilySnap = previousFamilyRef
+        ? await tx.get(previousFamilyRef)
+        : null;
+      const titularSnap = titularRef ? await tx.get(titularRef) : null;
+
+      const candidatePatch: Record<string, unknown> = {
+        familyId: targetFamily.id,
+        familyName: targetFamily.familyName,
+        role: linkRole,
+        updatedAt: serverTimestamp(),
+      };
+      if (linkRole === 'CONJUGE' && resolvedMarriageDate !== undefined) {
+        candidatePatch.marriageDate = effectiveResolvedMarriageDate;
+      }
+      tx.update(candidateRef, candidatePatch);
+
+      const familyPatch: Record<string, unknown> = {
+        childrenCount: nextChildrenCount,
+        updatedAt: serverTimestamp(),
+      };
+      if (linkRole === 'CONJUGE') {
+        familyPatch.spouseName = candidateMember.fullName.trim().slice(0, 120);
+        familyPatch.marriageDate = effectiveResolvedMarriageDate;
+      }
+      tx.update(targetFamilyRef, familyPatch);
+
+      if (
+        linkRole === 'CONJUGE' &&
+        resolvedMarriageDate !== undefined &&
+        titularSnap &&
+        titularSnap.exists()
+      ) {
+        const titularData = titularSnap.data();
+        if (titularData.maritalStatus === 'Casado(a)') {
+          tx.update(titularSnap.ref, {
+            marriageDate: effectiveResolvedMarriageDate,
+            updatedAt: serverTimestamp(),
+          });
+        }
+      }
+
+      if (previousFamilySnap && previousFamilySnap.exists() && previousFamilyRef) {
+        tx.delete(previousFamilyRef);
+      }
+
+      tx.set(candidateHistoryRef, {
+        action: 'EDICAO',
+        summary: linkSummary.slice(0, 400),
+        actorUid: admin.uid,
+        actorEmail: admin.email,
+        createdAt: serverTimestamp(),
+      });
+
+      if (titularHistoryRef) {
+        tx.set(titularHistoryRef, {
+          action: 'EDICAO',
+          summary: linkSummary.slice(0, 400),
+          actorUid: admin.uid,
+          actorEmail: admin.email,
+          createdAt: serverTimestamp(),
+        });
+      }
+
+      tx.set(
+        auditRef,
+        buildAuditDocPayload(
+          {
+            action: 'EDICAO',
+            targetType: 'FAMILY',
+            targetId: targetFamily.id,
+            targetLabel: targetFamily.familyName,
+            summary: linkSummary,
+          },
+          admin,
+        ),
+      );
+    });
+  } catch (error) {
+    if (isFirestorePermissionError(error)) {
+      throw new Error(
+        'As regras atuais do Firestore (firestore.rules) bloqueiam alterar o vínculo (familyId) em /members ou remover a família individual absorvida. Apresente e autorize a atualização de firestore.rules antes de concluir vinculações.',
+      );
+    }
+    if (error instanceof Error && !error.message.startsWith('{')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `members/${candidateMember.id}`);
+  }
+}
+
+export async function unlinkMemberFromFamily(
+  params: {
+    member: MemberRecord;
+    sourceFamily: FamilyRecord;
+    sourceFamilyMembers: MemberRecord[];
+  },
+  admin: AuthenticatedAdminProfile,
+): Promise<void> {
+  const { member, sourceFamily, sourceFamilyMembers } = params;
+  const remainingMembers = sourceFamilyMembers.filter((m) => m.id !== member.id);
+
+  if (remainingMembers.length === 0) {
+    throw new Error(
+      'Este membro já está em um registro individual e não possui outro integrante vinculado para desfazer.',
+    );
+  }
+
+  const newFamilyId = makeShortId('fam');
+  const memberGender = resolveMemberGender(member, sourceFamily);
+  const newFamilyName = buildOfficialFamilyName(member.fullName, memberGender);
+  const soloMarriageDate =
+    member.maritalStatus === 'Casado(a)'
+      ? (member.marriageDate || sourceFamily.marriageDate || '').trim().slice(0, 10)
+      : '';
+
+  const sourceFamilyRef = doc(db, 'families', sourceFamily.id);
+  const newFamilyRef = doc(db, 'families', newFamilyId);
+  const memberRef = doc(db, 'members', member.id);
+
+  const isRemovingPrimary = sourceFamily.primaryMemberId === member.id;
+  const nextPrimary = isRemovingPrimary
+    ? remainingMembers.find((m) => m.role === 'CONJUGE') || remainingMembers[0]
+    : null;
+
+  const unlinkSummary = isRemovingPrimary && nextPrimary
+    ? `Vínculo desfeito: ${member.fullName} passou para cadastro familiar próprio (${newFamilyName}); ${nextPrimary.fullName} assumiu como titular na família anterior.`
+    : `Vínculo desfeito: ${member.fullName} foi desvinculado de ${sourceFamily.familyName} para cadastro individual próprio (${newFamilyName}), preservando todos os dados pessoais.`;
+
+  const memberHistoryRef = doc(
+    db,
+    'members',
+    member.id,
+    'history',
+    makeShortId('log'),
+  );
+  const auditRef = doc(db, 'auditLogs', makeShortId('aud'));
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const sourceFamilySnap = await tx.get(sourceFamilyRef);
+      if (!sourceFamilySnap.exists()) {
+        throw new Error('A família de origem não foi encontrada no banco de dados.');
+      }
+
+      const memberSnap = await tx.get(memberRef);
+      if (!memberSnap.exists()) {
+        throw new Error('O membro selecionado não foi encontrado no banco de dados.');
+      }
+
+      const remainingSnaps = await Promise.all(
+        remainingMembers.map((rem) => tx.get(doc(db, 'members', rem.id))),
+      );
+
+      tx.set(newFamilyRef, {
+        familyName: newFamilyName.slice(0, 120),
+        primaryMemberId: member.id,
+        spouseName: '',
+        marriageDate: soloMarriageDate,
+        childrenCount: 0,
+        sourceSubmissionId: (member.sourceSubmissionId || member.id).slice(0, 128),
+        createdByUid: admin.uid,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+
+      tx.update(memberRef, {
+        familyId: newFamilyId,
+        familyName: newFamilyName.slice(0, 120),
+        role: 'TITULAR',
+        updatedAt: serverTimestamp(),
+      });
+
+      if (isRemovingPrimary && nextPrimary) {
+        const nextPrimaryGender = resolveMemberGender(nextPrimary, null);
+        const promotedFamilyName = buildOfficialFamilyName(
+          nextPrimary.fullName,
+          nextPrimaryGender,
+        );
+        const nextPrimaryMarriageDate =
+          nextPrimary.maritalStatus === 'Casado(a)'
+            ? (nextPrimary.marriageDate || sourceFamily.marriageDate || '')
+                .trim()
+                .slice(0, 10)
+            : '';
+        const remainingChildrenCount = Math.min(
+          10,
+          remainingMembers.filter(
+            (m) => m.id !== nextPrimary.id && m.role === 'FILHO',
+          ).length,
+        );
+
+        for (const remSnap of remainingSnaps) {
+          if (!remSnap.exists()) continue;
+          if (remSnap.id === nextPrimary.id) {
+            tx.update(remSnap.ref, {
+              role: 'TITULAR',
+              familyName: promotedFamilyName,
+              updatedAt: serverTimestamp(),
+            });
+          } else if (remSnap.data().familyName !== promotedFamilyName) {
+            tx.update(remSnap.ref, {
+              familyName: promotedFamilyName,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        tx.update(sourceFamilyRef, {
+          familyName: promotedFamilyName,
+          primaryMemberId: nextPrimary.id,
+          spouseName: '',
+          marriageDate: nextPrimaryMarriageDate,
+          childrenCount: remainingChildrenCount,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        const remainingChildrenCount = Math.min(
+          10,
+          remainingMembers.filter((m) => m.role === 'FILHO').length,
+        );
+        const sourcePatch: Record<string, unknown> = {
+          childrenCount: remainingChildrenCount,
+          updatedAt: serverTimestamp(),
+        };
+        if (member.role === 'CONJUGE') {
+          sourcePatch.spouseName = '';
+        }
+        tx.update(sourceFamilyRef, sourcePatch);
+      }
+
+      tx.set(memberHistoryRef, {
+        action: 'EDICAO',
+        summary: unlinkSummary.slice(0, 400),
+        actorUid: admin.uid,
+        actorEmail: admin.email,
+        createdAt: serverTimestamp(),
+      });
+
+      tx.set(
+        auditRef,
+        buildAuditDocPayload(
+          {
+            action: 'EDICAO',
+            targetType: 'FAMILY',
+            targetId: sourceFamily.id,
+            targetLabel: sourceFamily.familyName,
+            summary: unlinkSummary,
+          },
+          admin,
+        ),
+      );
+    });
+  } catch (error) {
+    if (isFirestorePermissionError(error)) {
+      throw new Error(
+        'As regras atuais do Firestore (firestore.rules) bloqueiam alterar o vínculo (familyId) em /members ao desvincular da família. Apresente e autorize a atualização de firestore.rules antes de concluir desvinculações.',
+      );
+    }
+    if (error instanceof Error && !error.message.startsWith('{')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.UPDATE, `members/${member.id}`);
   }
 }
 

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Heart } from 'lucide-react';
 import type { CoupleAnniversary } from '../types/adns';
+import { formatCoupleDisplayName } from '../utils/anniversaryUtils';
 import { formatDateBr, MONTH_NAMES_PT } from '../utils/dateUtils';
 
 interface WeddingAnniversariesPageProps {
@@ -45,8 +46,8 @@ export function WeddingAnniversariesPage({
           Aniversários de casamento
         </h1>
         <p className="text-sm text-zinc-400">
-          Visualize os casais cadastrados, a data do casamento e os anos de união, com destaque
-          para as datas comemorativas de hoje.
+          Visualize os casais e membros casados com data de casamento informada, os anos de união
+          e o destaque para as datas comemorativas de hoje.
         </p>
       </div>
 
@@ -66,7 +67,7 @@ export function WeddingAnniversariesPage({
 
         {todayCouples.length === 0 ? (
           <p className="text-sm text-zinc-400">
-            Nenhum casal celebra aniversário de casamento na data de hoje.
+            Nenhum casal ou membro casado celebra aniversário de casamento na data de hoje.
           </p>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -80,8 +81,13 @@ export function WeddingAnniversariesPage({
                   {c.yearsMarried === 1 ? 'ano de união' : 'anos de união'}
                 </p>
                 <p className="text-sm font-bold text-white">
-                  {c.partnerOne} &amp; {c.partnerTwo}
+                  {formatCoupleDisplayName(c)}
                 </p>
+                {!c.partnerTwo && (
+                  <p className="text-[11px] text-zinc-400">
+                    Cônjuge ainda não vinculado no cadastro
+                  </p>
+                )}
                 <p className="text-xs font-tabular text-zinc-400">
                   Casamento em {formatDateBr(c.marriageDate)}
                 </p>
@@ -145,7 +151,7 @@ export function WeddingAnniversariesPage({
                 <h3 className="text-sm font-bold text-white">{group.monthName}</h3>
                 <span className="text-xs font-tabular text-zinc-400">
                   {group.entries.length}{' '}
-                  {group.entries.length === 1 ? 'casal' : 'casais'}
+                  {group.entries.length === 1 ? 'registro' : 'registros'}
                 </span>
               </div>
 
@@ -159,7 +165,12 @@ export function WeddingAnniversariesPage({
                   >
                     <div className="space-y-0.5 min-w-0">
                       <p className="text-sm font-semibold text-white">
-                        {couple.partnerOne} &amp; {couple.partnerTwo}
+                        {formatCoupleDisplayName(couple)}
+                        {!couple.partnerTwo && (
+                          <span className="ml-2 text-xs font-normal text-zinc-400">
+                            (cônjuge ainda não vinculado)
+                          </span>
+                        )}
                       </p>
                       <p className="text-xs font-tabular text-zinc-400">
                         Data do casamento: {formatDateBr(couple.marriageDate)}

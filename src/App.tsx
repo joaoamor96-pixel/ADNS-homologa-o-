@@ -31,6 +31,7 @@ import {
   deletePendingSubmission,
   fetchCongregationsCatalog,
   fetchPublicChurchSettings,
+  linkMemberToFamily,
   rejectSubmission,
   removeAuthorizedAdmin,
   saveChurchSettings,
@@ -46,6 +47,7 @@ import {
   syncExistingFamilyNames,
   toggleAdminActive,
   toggleCongregationActive,
+  unlinkMemberFromFamily,
   updateCongregationOptionName,
   updateFamilyGenderTitle,
   updateMemberRecord,
@@ -65,11 +67,7 @@ import type {
   RegistrationSubmission,
 } from './types/adns';
 import { INITIAL_CONGREGATIONS } from './utils/congregationUtils';
-import {
-  calculateYearsSince,
-  isTodayMonthDay,
-  parseIsoDateParts,
-} from './utils/dateUtils';
+import { buildCoupleAnniversaries } from './utils/anniversaryUtils';
 
 const SECTION_LABELS: Record<MenuSection, string> = {
   dashboard: 'Dashboard',
@@ -343,35 +341,10 @@ export default function App() {
     [submissions],
   );
 
-  const coupleAnniversaries = useMemo<CoupleAnniversary[]>(() => {
-    const list: CoupleAnniversary[] = [];
-
-    for (const fam of families) {
-      if (!fam.marriageDate) continue;
-      const parts = parseIsoDateParts(fam.marriageDate);
-      if (!parts) continue;
-      const primary = activeMembers.find((m) => m.id === fam.primaryMemberId);
-      const spouseMember = activeMembers.find(
-        (m) => m.familyId === fam.id && m.role === 'CONJUGE',
-      );
-      const partnerOne = primary?.fullName || fam.familyName;
-      const partnerTwo = spouseMember?.fullName || fam.spouseName;
-      if (!partnerTwo) continue;
-
-      list.push({
-        familyId: fam.id,
-        partnerOne,
-        partnerTwo,
-        marriageDate: fam.marriageDate,
-        yearsMarried: calculateYearsSince(fam.marriageDate),
-        month: parts.month,
-        day: parts.day,
-        isToday: isTodayMonthDay(fam.marriageDate),
-      });
-    }
-
-    return list;
-  }, [families, activeMembers]);
+  const coupleAnniversaries = useMemo<CoupleAnniversary[]>(
+    () => buildCoupleAnniversaries(families, activeMembers),
+    [families, activeMembers],
+  );
 
   // 1. Formulário Público: sempre acessível sem login
   if (appMode === 'public_form') {
@@ -659,6 +632,18 @@ export default function App() {
               onDeleteFamily={async (family, famMembers) => {
                 await deleteFamilyWithMembers(family, famMembers, adminProfile);
                 showToast(`Família ${family.familyName} excluída com registro em auditoria.`);
+              }}
+              onLinkMemberToFamily={async (payload) => {
+                await linkMemberToFamily(payload, adminProfile);
+                showToast(
+                  `${payload.candidateMember.fullName} vinculado(a) à ${payload.targetFamily.familyName}.`,
+                );
+              }}
+              onUnlinkMemberFromFamily={async (payload) => {
+                await unlinkMemberFromFamily(payload, adminProfile);
+                showToast(
+                  `Vínculo de ${payload.member.fullName} desfeito com preservação de todos os dados pessoais.`,
+                );
               }}
             />
           )}

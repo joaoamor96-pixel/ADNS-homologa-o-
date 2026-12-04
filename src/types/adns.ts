@@ -116,7 +116,7 @@ export interface RegistrationSubmission {
 export interface CoupleAnniversary {
   familyId: string;
   partnerOne: string;
-  partnerTwo: string;
+  partnerTwo?: string;
   marriageDate: string;
   yearsMarried: number;
   month: number; // 1-12

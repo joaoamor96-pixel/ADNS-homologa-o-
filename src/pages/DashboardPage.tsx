@@ -32,6 +32,7 @@ import {
   isSubmissionArchivedFromDashboard,
   type DashboardArchiveMode,
 } from '../utils/auditArchiveUtils';
+import { formatCoupleDisplayName } from '../utils/anniversaryUtils';
 
 interface DashboardPageProps {
   members: MemberRecord[];
@@ -361,7 +362,7 @@ export function DashboardPage({
               </div>
               {anniversariesToday.length === 0 ? (
                 <p className="text-xs text-zinc-400">
-                  Nenhum casal celebra aniversário de casamento hoje.
+                  Nenhum casal ou membro casado celebra aniversário de casamento hoje.
                 </p>
               ) : (
                 <ul className="space-y-2">
@@ -371,7 +372,12 @@ export function DashboardPage({
                       className="flex flex-wrap items-center justify-between gap-2 text-sm"
                     >
                       <span className="font-medium text-white">
-                        {couple.partnerOne} &amp; {couple.partnerTwo}
+                        {formatCoupleDisplayName(couple)}
+                        {!couple.partnerTwo && (
+                          <span className="ml-1.5 text-xs font-normal text-zinc-400">
+                            (cônjuge não vinculado)
+                          </span>
+                        )}
                       </span>
                       <span className="font-tabular text-xs text-[#D4AF37] shrink-0">
                         {couple.yearsMarried}{' '}

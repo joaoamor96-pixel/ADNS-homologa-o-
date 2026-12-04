@@ -7,9 +7,11 @@ import {
   Edit3,
   Eye,
   FileDown,
+  Link2,
   Save,
   Search,
   Trash2,
+  Unlink,
   Users,
   UsersRound,
   X,
@@ -52,6 +54,11 @@ import {
   downloadMembersPdfReport,
   sortMembersAlphabetically,
 } from '../utils/memberPdfReport';
+import {
+  compareMarriageDatesForSpouseLink,
+  validateFamilyLinkEligibility,
+  type LinkableFamilyRole,
+} from '../utils/familyLinkUtils';
 
 interface MembersPageProps {
   members: MemberRecord[];
@@ -90,6 +97,19 @@ interface MembersPageProps {
     family: FamilyRecord,
     familyMembers: MemberRecord[],
   ) => Promise<void>;
+  onLinkMemberToFamily: (payload: {
+    targetFamily: FamilyRecord;
+    targetFamilyMembers: MemberRecord[];
+    candidateMember: MemberRecord;
+    candidateFamilyMembers: MemberRecord[];
+    linkRole: LinkableFamilyRole;
+    resolvedMarriageDate?: string;
+  }) => Promise<void>;
+  onUnlinkMemberFromFamily: (payload: {
+    member: MemberRecord;
+    sourceFamily: FamilyRecord;
+    sourceFamilyMembers: MemberRecord[];
+  }) => Promise<void>;
 }
 
 type RoleFilter = 'TODOS' | FamilyRole;
@@ -123,6 +143,8 @@ export function MembersPage({
   onStandardizeCongregations,
   onDeleteMember,
   onDeleteFamily,
+  onLinkMemberToFamily,
+  onUnlinkMemberFromFamily,
 }: MembersPageProps) {
   const [viewTab, setViewTab] = useState<ViewTab>('MEMBERS');
   const [searchTerm, setSearchTerm] = useState('');
@@ -149,6 +171,21 @@ export function MembersPage({
   const [standardizeTargetName, setStandardizeTargetName] = useState('');
   const [isStandardizing, setIsStandardizing] = useState(false);
   const [standardizeError, setStandardizeError] = useState<string | null>(null);
+
+  const [showLinkModal, setShowLinkModal] = useState(false);
+  const [linkDirection, setLinkDirection] = useState<
+    'PULL_INTO_CURRENT' | 'MOVE_CURRENT_TO_OTHER'
+  >('PULL_INTO_CURRENT');
+  const [linkSearchTerm, setLinkSearchTerm] = useState('');
+  const [linkRole, setLinkRole] = useState<LinkableFamilyRole>('CONJUGE');
+  const [pickedMemberId, setPickedMemberId] = useState<string | null>(null);
+  const [chosenMarriageDate, setChosenMarriageDate] = useState('');
+  const [divergenceConfirmed, setDivergenceConfirmed] = useState(false);
+  const [isLinking, setIsLinking] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
+  const [pendingUnlinkMember, setPendingUnlinkMember] =
+    useState<MemberRecord | null>(null);
+  const [isUnlinking, setIsUnlinking] = useState(false);
 
   const [formState, setFormState] = useState<{
     fullName: string;
@@ -303,6 +340,221 @@ export function MembersPage({
     setEditError(null);
     setDeleteTarget(null);
     setDeleteError(null);
+    setShowLinkModal(false);
+    setPendingUnlinkMember(null);
+    setLinkError(null);
+  };
+
+  const openFamilyLinkModal = (member: MemberRecord) => {
+    setSelectedMemberId(member.id);
+    setIsEditing(false);
+    setEditError(null);
+    setDeleteTarget(null);
+    setLinkDirection('PULL_INTO_CURRENT');
+    setLinkSearchTerm('');
+    setLinkRole('CONJUGE');
+    setPickedMemberId(null);
+    setChosenMarriageDate('');
+    setDivergenceConfirmed(false);
+    setLinkError(null);
+    setPendingUnlinkMember(null);
+    setShowLinkModal(true);
+  };
+
+  const membersByFamilyId = useMemo(() => {
+    const map = new Map<string, MemberRecord[]>();
+    for (const m of members) {
+      const list = map.get(m.familyId) || [];
+      list.push(m);
+      map.set(m.familyId, list);
+    }
+    return map;
+  }, [members]);
+
+  const pickedMember = useMemo(
+    () =>
+      pickedMemberId
+        ? sortedUniqueMembers.find((m) => m.id === pickedMemberId) || null
+        : null,
+    [sortedUniqueMembers, pickedMemberId],
+  );
+
+  const linkCandidates = useMemo(() => {
+    if (!selectedMember) return [];
+    const q = linkSearchTerm.trim().toLowerCase();
+    const digits = normalizeDigits(linkSearchTerm);
+
+    return sortedUniqueMembers
+      .filter((m) => m.familyId !== selectedMember.familyId)
+      .filter((m) => {
+        if (!q) return true;
+        return (
+          m.fullName.toLowerCase().includes(q) ||
+          m.familyName.toLowerCase().includes(q) ||
+          m.phone.toLowerCase().includes(q) ||
+          (m.congregation || '').toLowerCase().includes(q) ||
+          (digits.length >= 2 && normalizeDigits(m.phone).includes(digits))
+        );
+      });
+  }, [sortedUniqueMembers, selectedMember, linkSearchTerm]);
+
+  const activeLinkPlan = useMemo(() => {
+    if (!selectedMember || !selectedFamily || !pickedMember) return null;
+
+    if (linkDirection === 'PULL_INTO_CURRENT') {
+      const candidateFamilyMembers =
+        membersByFamilyId.get(pickedMember.familyId) || [pickedMember];
+      const eligibility = validateFamilyLinkEligibility({
+        targetFamily: selectedFamily,
+        targetFamilyMembers: selectedFamilyMembers,
+        candidateMember: pickedMember,
+        candidateFamilyMembers,
+        linkRole,
+      });
+      const marriageComparison =
+        linkRole === 'CONJUGE'
+          ? compareMarriageDatesForSpouseLink(
+              selectedFamily,
+              selectedFamilyMembers,
+              pickedMember,
+            )
+          : null;
+      return {
+        targetFamily: selectedFamily,
+        targetFamilyMembers: selectedFamilyMembers,
+        candidateMember: pickedMember,
+        candidateFamilyMembers,
+        eligibility,
+        marriageComparison,
+      };
+    }
+
+    const otherFamily = familyById.get(pickedMember.familyId) || null;
+    if (!otherFamily) return null;
+    const otherFamilyMembers =
+      membersByFamilyId.get(otherFamily.id) || [pickedMember];
+    const currentSoloFamilyMembers = selectedFamilyMembers;
+    const eligibility = validateFamilyLinkEligibility({
+      targetFamily: otherFamily,
+      targetFamilyMembers: otherFamilyMembers,
+      candidateMember: selectedMember,
+      candidateFamilyMembers: currentSoloFamilyMembers,
+      linkRole,
+    });
+    const marriageComparison =
+      linkRole === 'CONJUGE'
+        ? compareMarriageDatesForSpouseLink(
+            otherFamily,
+            otherFamilyMembers,
+            selectedMember,
+          )
+        : null;
+    return {
+      targetFamily: otherFamily,
+      targetFamilyMembers: otherFamilyMembers,
+      candidateMember: selectedMember,
+      candidateFamilyMembers: currentSoloFamilyMembers,
+      eligibility,
+      marriageComparison,
+    };
+  }, [
+    selectedMember,
+    selectedFamily,
+    selectedFamilyMembers,
+    pickedMember,
+    linkDirection,
+    linkRole,
+    membersByFamilyId,
+    familyById,
+  ]);
+
+  useEffect(() => {
+    if (!activeLinkPlan?.marriageComparison) {
+      setChosenMarriageDate('');
+      setDivergenceConfirmed(false);
+      return;
+    }
+    setChosenMarriageDate(activeLinkPlan.marriageComparison.suggestedDate);
+    setDivergenceConfirmed(false);
+  }, [
+    pickedMemberId,
+    linkDirection,
+    linkRole,
+    activeLinkPlan?.marriageComparison?.targetDate,
+    activeLinkPlan?.marriageComparison?.candidateDate,
+    activeLinkPlan?.marriageComparison?.suggestedDate,
+  ]);
+
+  const handleConfirmLink = async () => {
+    if (!activeLinkPlan || !activeLinkPlan.eligibility.allowed || isLinking) {
+      return;
+    }
+    if (
+      activeLinkPlan.marriageComparison?.hasDivergence &&
+      (!chosenMarriageDate || !divergenceConfirmed)
+    ) {
+      setLinkError(
+        'Selecione a data de casamento oficial que deve prevalecer e marque a confirmação antes de concluir.',
+      );
+      return;
+    }
+
+    setLinkError(null);
+    setIsLinking(true);
+    try {
+      await onLinkMemberToFamily({
+        targetFamily: activeLinkPlan.targetFamily,
+        targetFamilyMembers: activeLinkPlan.targetFamilyMembers,
+        candidateMember: activeLinkPlan.candidateMember,
+        candidateFamilyMembers: activeLinkPlan.candidateFamilyMembers,
+        linkRole,
+        resolvedMarriageDate:
+          linkRole === 'CONJUGE' && activeLinkPlan.marriageComparison?.hasDivergence
+            ? chosenMarriageDate
+            : undefined,
+      });
+      setPickedMemberId(null);
+      setLinkSearchTerm('');
+      setDivergenceConfirmed(false);
+      setShowLinkModal(false);
+    } catch (err) {
+      setLinkError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível concluir a vinculação familiar no Firestore.',
+      );
+    } finally {
+      setIsLinking(false);
+    }
+  };
+
+  const handleConfirmUnlink = async () => {
+    if (
+      !pendingUnlinkMember ||
+      !selectedFamily ||
+      selectedFamilyMembers.length <= 1 ||
+      isUnlinking
+    ) {
+      return;
+    }
+    setLinkError(null);
+    setIsUnlinking(true);
+    try {
+      await onUnlinkMemberFromFamily({
+        member: pendingUnlinkMember,
+        sourceFamily: selectedFamily,
+        sourceFamilyMembers: selectedFamilyMembers,
+      });
+      setPendingUnlinkMember(null);
+    } catch (err) {
+      setLinkError(
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível desfazer o vínculo familiar no Firestore.',
+      );
+    } finally {
+      setIsUnlinking(false);
+    }
   };
 
   const startEditing = (member: MemberRecord) => {
@@ -964,14 +1216,24 @@ export function MembersPage({
                         </button>
                       )}
                       {famMembers[0] && (
-                        <button
-                          type="button"
-                          onClick={() => openMemberModal(famMembers[0])}
-                          className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-white/15 hover:border-[#D4AF37]/60 text-xs font-semibold text-white cursor-pointer"
-                        >
-                          <Eye className="w-3.5 h-3.5 text-[#D4AF37]" />
-                          Abrir ficha
-                        </button>
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openFamilyLinkModal(famMembers[0])}
+                            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-[#D4AF37]/45 text-xs font-semibold text-[#D4AF37] hover:bg-[#D4AF37]/10 cursor-pointer"
+                          >
+                            <Link2 className="w-3.5 h-3.5" />
+                            Vincular à família
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openMemberModal(famMembers[0])}
+                            className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 py-2 rounded-lg border border-white/15 hover:border-[#D4AF37]/60 text-xs font-semibold text-white cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-[#D4AF37]" />
+                            Abrir ficha
+                          </button>
+                        </>
                       )}
                       {canDelete && (
                         <button
@@ -1020,16 +1282,26 @@ export function MembersPage({
                   {isEditing ? 'Editar Ficha de Membro' : selectedMember.fullName}
                 </h2>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {!isEditing && (
-                  <button
-                    type="button"
-                    onClick={() => startEditing(selectedMember)}
-                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-lg border border-white/15 hover:border-[#D4AF37]/60 text-xs font-semibold text-[#D4AF37] cursor-pointer"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    Editar
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => openFamilyLinkModal(selectedMember)}
+                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-lg border border-[#D4AF37]/45 hover:bg-[#D4AF37]/10 text-xs font-semibold text-[#D4AF37] cursor-pointer"
+                    >
+                      <Link2 className="w-3.5 h-3.5" />
+                      Vincular à família
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => startEditing(selectedMember)}
+                      className="inline-flex items-center gap-1.5 min-h-[40px] px-3 py-1.5 rounded-lg border border-white/15 hover:border-[#D4AF37]/60 text-xs font-semibold text-[#D4AF37] cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Editar
+                    </button>
+                  </>
                 )}
                 <button
                   type="button"
@@ -1304,10 +1576,20 @@ export function MembersPage({
                   </dl>
 
                   <div className="space-y-3">
-                    <h3 className="text-xs font-semibold text-[#D4AF37] flex items-center gap-2">
-                      <Users className="w-3.5 h-3.5" />
-                      <span>Integrantes da mesma família</span>
-                    </h3>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-xs font-semibold text-[#D4AF37] flex items-center gap-2">
+                        <Users className="w-3.5 h-3.5" />
+                        <span>Integrantes da mesma família</span>
+                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => openFamilyLinkModal(selectedMember)}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#D4AF37] hover:underline underline-offset-2 cursor-pointer"
+                      >
+                        <Link2 className="w-3.5 h-3.5" />
+                        <span>Gerenciar vínculos</span>
+                      </button>
+                    </div>
                     <ul className="divide-y divide-white/10 border border-white/10 rounded-lg overflow-hidden">
                       {selectedFamilyMembers.map((rel) => (
                         <li
@@ -1899,6 +2181,445 @@ export function MembersPage({
               >
                 <Check className="w-4 h-4" />
                 {isStandardizing ? 'Padronizando...' : 'Aplicar padronização'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Vinculação e Desvinculação Familiar */}
+      {showLinkModal && selectedMember && selectedFamily && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="family-link-modal-title"
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div className="w-full sm:max-w-2xl bg-[#141419] border border-white/15 rounded-t-2xl sm:rounded-xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 bg-[#0A0A0D] border-b border-white/10 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-[#D4AF37] truncate">
+                  {selectedFamily.familyName}
+                </p>
+                <h2
+                  id="family-link-modal-title"
+                  className="text-base sm:text-lg font-bold text-white truncate"
+                >
+                  Vincular à família
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowLinkModal(false);
+                  setPendingUnlinkMember(null);
+                  setLinkError(null);
+                }}
+                aria-label="Fechar vinculação familiar"
+                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-lg border border-white/15 text-zinc-300 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 overflow-y-auto space-y-5">
+              {linkError && (
+                <div
+                  role="alert"
+                  className="p-3.5 rounded-lg bg-[#B91C1C]/15 border border-[#B91C1C]/50 text-xs text-red-200 leading-relaxed"
+                >
+                  {linkError}
+                </div>
+              )}
+
+              {/* Seção 1: Integrantes atuais da família e opção de desfazer vínculo */}
+              <section className="space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-xs font-semibold text-[#D4AF37] flex items-center gap-1.5">
+                    <Users className="w-3.5 h-3.5" />
+                    <span>
+                      Integrantes atuais ({selectedFamilyMembers.length})
+                    </span>
+                  </h3>
+                  {selectedFamily.marriageDate && (
+                    <span className="text-xs font-tabular text-zinc-400">
+                      Casamento: {formatDateBr(selectedFamily.marriageDate)}
+                    </span>
+                  )}
+                </div>
+
+                <ul className="divide-y divide-white/10 border border-white/10 rounded-lg overflow-hidden bg-[#0A0A0D]">
+                  {selectedFamilyMembers.map((fm) => (
+                    <li
+                      key={fm.id}
+                      className="px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-sm font-semibold text-white truncate">
+                          {fm.fullName}
+                        </p>
+                        <p className="text-xs text-zinc-400">
+                          {ROLE_LABELS[fm.role]} ·{' '}
+                          {formatCongregationDisplay(fm.congregation)}
+                        </p>
+                      </div>
+
+                      {selectedFamilyMembers.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setLinkError(null);
+                            setPendingUnlinkMember(fm);
+                          }}
+                          className="inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1.5 rounded-lg border border-[#B91C1C]/50 text-[#F87171] hover:bg-[#B91C1C]/15 text-xs font-semibold self-start sm:self-center shrink-0 cursor-pointer"
+                        >
+                          <Unlink className="w-3.5 h-3.5" />
+                          Desfazer vínculo
+                        </button>
+                      )}
+                    </li>
+                  ))}
+                </ul>
+
+                {pendingUnlinkMember && (
+                  <div className="p-4 rounded-xl bg-[#B91C1C]/10 border border-[#B91C1C]/50 space-y-3">
+                    <div className="flex items-start gap-2.5">
+                      <AlertTriangle className="w-4 h-4 text-[#F87171] shrink-0 mt-0.5" />
+                      <div className="space-y-1 text-xs text-zinc-200 leading-relaxed">
+                        <p className="font-bold text-white">
+                          Confirmar desvinculação de {pendingUnlinkMember.fullName}
+                        </p>
+                        <p>
+                          Este integrante passará para um cadastro familiar próprio,
+                          sem apagar nem duplicar nenhum membro. Data de nascimento,
+                          congregação, telefone e demais dados pessoais serão
+                          totalmente preservados e o evento ficará registrado no
+                          histórico e na auditoria.
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setPendingUnlinkMember(null)}
+                        className="min-h-[38px] px-3 py-1.5 rounded-lg border border-white/15 text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer"
+                      >
+                        Cancelar
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isUnlinking}
+                        onClick={() => void handleConfirmUnlink()}
+                        className="inline-flex items-center gap-1.5 min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                      >
+                        <Unlink className="w-3.5 h-3.5" />
+                        {isUnlinking
+                          ? 'Desfazendo...'
+                          : 'Confirmar desvinculação'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Seção 2: Selecionar e confirmar vinculação de membro aprovado */}
+              <section className="space-y-3.5 pt-3 border-t border-white/10">
+                <div className="space-y-1">
+                  <h3 className="text-xs font-semibold text-[#D4AF37]">
+                    Vincular membro aprovado manualmente
+                  </h3>
+                  <p className="text-xs text-zinc-400">
+                    Pesquise um membro já aprovado para formar ou complementar a
+                    família. Nenhuma vinculação é feita automaticamente por
+                    sobrenome.
+                  </p>
+                </div>
+
+                {selectedFamilyMembers.length === 1 && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLinkDirection('PULL_INTO_CURRENT');
+                        setPickedMemberId(null);
+                        setLinkError(null);
+                      }}
+                      className={`min-h-[40px] px-3 py-2 rounded-lg border text-xs font-semibold text-left transition-colors cursor-pointer ${
+                        linkDirection === 'PULL_INTO_CURRENT'
+                          ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-white'
+                          : 'border-white/15 bg-[#0A0A0D] text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      Trazer membro para {selectedFamily.familyName}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLinkDirection('MOVE_CURRENT_TO_OTHER');
+                        setPickedMemberId(null);
+                        setLinkError(null);
+                      }}
+                      className={`min-h-[40px] px-3 py-2 rounded-lg border text-xs font-semibold text-left transition-colors cursor-pointer ${
+                        linkDirection === 'MOVE_CURRENT_TO_OTHER'
+                          ? 'border-[#D4AF37] bg-[#D4AF37]/15 text-white'
+                          : 'border-white/15 bg-[#0A0A0D] text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      Vincular {selectedMember.fullName} a outra família
+                    </button>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3">
+                  <div className="sm:col-span-8 relative">
+                    <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={linkSearchTerm}
+                      onChange={(e) => setLinkSearchTerm(e.target.value)}
+                      placeholder="Pesquisar membro por nome, congregação ou telefone..."
+                      className="w-full min-h-[42px] pl-10 pr-3.5 py-2 text-sm text-white placeholder:text-zinc-500 bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                    />
+                  </div>
+                  <div className="sm:col-span-4">
+                    <select
+                      value={linkRole}
+                      onChange={(e) =>
+                        setLinkRole(e.target.value as LinkableFamilyRole)
+                      }
+                      aria-label="Vínculo familiar a atribuir"
+                      className="w-full min-h-[42px] px-3 py-2 text-sm text-white bg-[#0A0A0D] border border-white/15 rounded-lg focus:outline-none focus:border-[#D4AF37]"
+                    >
+                      <option value="CONJUGE">Vincular como Cônjuge</option>
+                      <option value="FILHO">Vincular como Filho(a)</option>
+                    </select>
+                  </div>
+                </div>
+
+                {linkCandidates.length === 0 ? (
+                  <div className="p-5 rounded-lg bg-[#0A0A0D] border border-white/10 text-center text-xs text-zinc-400">
+                    Nenhum membro aprovado disponível para a pesquisa informada.
+                  </div>
+                ) : (
+                  <ul className="max-h-52 overflow-y-auto divide-y divide-white/10 border border-white/10 rounded-lg bg-[#0A0A0D]">
+                    {linkCandidates.map((cand) => {
+                      const candFamMembers =
+                        membersByFamilyId.get(cand.familyId) || [cand];
+                      const isSelected = pickedMemberId === cand.id;
+                      const candInMultiFamily =
+                        linkDirection === 'PULL_INTO_CURRENT' &&
+                        candFamMembers.length > 1;
+
+                      return (
+                        <li key={cand.id}>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setPickedMemberId(cand.id);
+                              setLinkError(null);
+                            }}
+                            className={`w-full px-4 py-3 text-left flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#D4AF37]/15'
+                                : 'hover:bg-white/[0.03]'
+                            }`}
+                          >
+                            <div className="min-w-0 space-y-0.5">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="text-sm font-semibold text-white">
+                                  {cand.fullName}
+                                </span>
+                                <span className="text-xs text-[#D4AF37]">
+                                  · {formatCongregationDisplay(cand.congregation)}
+                                </span>
+                              </div>
+                              <p className="text-xs text-zinc-400 font-tabular">
+                                Nasc.: {formatDateBr(cand.birthDate)} · Atual:{' '}
+                                {cand.familyName} ({candFamMembers.length}{' '}
+                                {candFamMembers.length === 1
+                                  ? 'integrante'
+                                  : 'integrantes'}
+                                )
+                              </p>
+                            </div>
+
+                            <div className="shrink-0">
+                              {candInMultiFamily ? (
+                                <span className="text-[11px] font-semibold text-[#F87171]">
+                                  Já em família compartilhada
+                                </span>
+                              ) : isSelected ? (
+                                <span className="inline-flex items-center gap-1 text-xs font-bold text-[#D4AF37]">
+                                  <Check className="w-3.5 h-3.5" />
+                                  Selecionado
+                                </span>
+                              ) : (
+                                <span className="text-xs font-semibold text-zinc-300">
+                                  Selecionar
+                                </span>
+                              )}
+                            </div>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+
+                {activeLinkPlan && (
+                  <div className="p-4 rounded-xl bg-[#0A0A0D] border border-white/15 space-y-3">
+                    {!activeLinkPlan.eligibility.allowed ? (
+                      <div className="flex items-start gap-2.5 text-xs text-[#F87171]">
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                        <p>{activeLinkPlan.eligibility.reason}</p>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="space-y-1 text-xs text-zinc-300 leading-relaxed">
+                          <p className="font-semibold text-[#D4AF37]">
+                            Resumo da vinculação (confirmação obrigatória):
+                          </p>
+                          <p>
+                            <strong className="text-white">
+                              {activeLinkPlan.candidateMember.fullName}
+                            </strong>{' '}
+                            será vinculado(a) à{' '}
+                            <strong className="text-white">
+                              {activeLinkPlan.targetFamily.familyName}
+                            </strong>{' '}
+                            como{' '}
+                            <strong className="text-white">
+                              {ROLE_LABELS[linkRole]}
+                            </strong>
+                            . Todos os dados individuais (nascimento, congregação e
+                            telefone) serão preservados sem duplicação.
+                          </p>
+                          {linkRole === 'CONJUGE' &&
+                            activeLinkPlan.marriageComparison &&
+                            !activeLinkPlan.marriageComparison.hasDivergence &&
+                            activeLinkPlan.marriageComparison.suggestedDate && (
+                              <p className="font-tabular text-emerald-400">
+                                Data de casamento do casal:{' '}
+                                {formatDateBr(
+                                  activeLinkPlan.marriageComparison.suggestedDate,
+                                )}
+                              </p>
+                            )}
+                        </div>
+
+                        {linkRole === 'CONJUGE' &&
+                          activeLinkPlan.marriageComparison?.hasDivergence && (
+                            <div className="p-3.5 rounded-lg bg-[#D4AF37]/10 border border-[#D4AF37]/45 space-y-2.5 text-xs">
+                              <div className="flex items-start gap-2 text-[#D4AF37] font-semibold">
+                                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                                <span>
+                                  Divergência nas datas de casamento informadas
+                                </span>
+                              </div>
+                              <p className="text-zinc-200">
+                                Escolha qual data oficial de casamento deve prevalecer
+                                para o casal:
+                              </p>
+                              <div className="space-y-1.5">
+                                <label className="flex items-center gap-2 text-zinc-200 cursor-pointer">
+                                  <input
+                                    type="radio"
+                                    name="marriage-divergence"
+                                    checked={
+                                      chosenMarriageDate ===
+                                      activeLinkPlan.marriageComparison.targetDate
+                                    }
+                                    onChange={() =>
+                                      setChosenMarriageDate(
+                                        activeLinkPlan.marriageComparison!.targetDate,
+                                      )
+                                    }
+                                    className="accent-[#D4AF37]"
+                                  />
+                                  <span>
+                                    Manter data da família de destino:{' '}
+                                    <strong className="font-tabular text-white">
+                                      {formatDateBr(
+                                        activeLinkPlan.marriageComparison.targetDate,
+                                      )}
+                                    </strong>
+                                  </span>
+                                </label>
+                                <label className="flex items-center gap-2 text-zinc-200 cursor-pointer">
+                                  <input
+                                    type="radio"
+                                    name="marriage-divergence"
+                                    checked={
+                                      chosenMarriageDate ===
+                                      activeLinkPlan.marriageComparison.candidateDate
+                                    }
+                                    onChange={() =>
+                                      setChosenMarriageDate(
+                                        activeLinkPlan.marriageComparison!.candidateDate,
+                                      )
+                                    }
+                                    className="accent-[#D4AF37]"
+                                  />
+                                  <span>
+                                    Usar data de{' '}
+                                    {activeLinkPlan.candidateMember.fullName}:{' '}
+                                    <strong className="font-tabular text-white">
+                                      {formatDateBr(
+                                        activeLinkPlan.marriageComparison.candidateDate,
+                                      )}
+                                    </strong>
+                                  </span>
+                                </label>
+                              </div>
+                              <label className="flex items-start gap-2 pt-1 text-zinc-200 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={divergenceConfirmed}
+                                  onChange={(e) =>
+                                    setDivergenceConfirmed(e.target.checked)
+                                  }
+                                  className="mt-0.5 accent-[#D4AF37]"
+                                />
+                                <span>
+                                  Confirmo manualmente a atualização da data de
+                                  casamento oficial do casal acima.
+                                </span>
+                              </label>
+                            </div>
+                          )}
+                      </>
+                    )}
+                  </div>
+                )}
+              </section>
+            </div>
+
+            <div className="px-5 py-4 bg-[#0A0A0D] border-t border-white/10 flex items-center justify-end gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowLinkModal(false);
+                  setPendingUnlinkMember(null);
+                }}
+                className="min-h-[42px] px-4 py-2 rounded-lg border border-white/15 text-xs font-semibold text-zinc-300 hover:text-white cursor-pointer"
+              >
+                Fechar
+              </button>
+              <button
+                type="button"
+                disabled={
+                  isLinking ||
+                  !activeLinkPlan ||
+                  !activeLinkPlan.eligibility.allowed ||
+                  (linkRole === 'CONJUGE' &&
+                    Boolean(activeLinkPlan.marriageComparison?.hasDivergence) &&
+                    (!chosenMarriageDate || !divergenceConfirmed))
+                }
+                onClick={() => void handleConfirmLink()}
+                className="inline-flex items-center gap-2 min-h-[42px] px-4 py-2 rounded-lg bg-[#D4AF37] hover:bg-[#E0BE4C] disabled:opacity-50 text-[#0A0A0D] text-xs font-bold cursor-pointer"
+              >
+                <Link2 className="w-4 h-4" />
+                {isLinking ? 'Vinculando...' : 'Confirmar vinculação'}
               </button>
             </div>
           </div>
